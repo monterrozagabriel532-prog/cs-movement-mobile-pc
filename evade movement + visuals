@@ -1,0 +1,2057 @@
+-[[
+	MOVIMIENTO ESTILO HALF-LIFE / CS  v8
+	(reemplaza a BunnyHopCSGO.lua: no uses los dos a la vez)
+
+	  - ESPACIO mantenido  -> bunny hop automático, conserva y gana velocidad
+	  - A/D + girar mouse  -> air strafe (como Half-Life / CS): más velocidad en el aire
+	  - Cuchillo en cámara (primera persona) con brazo, balanceo y animaciones
+	      Clic izquierdo = tajo   |   Clic derecho = puñalada
+	  - R                  -> lanza un cohete: la explosión te empuja (rocket jump)
+	  - B                  -> activa / desactiva el bunny hop
+	  - 1 / 2 / E          -> pistola / cuchillo / arma anterior
+	  - V                  -> primera / tercera persona
+	  - G                  -> gráficos bajos on/off
+	  - M                  -> marca del último salto on/off
+	  - T                  -> cambia la gravedad (normal / baja / luna / alta / pesada)
+	  - Y                  -> estela del recorrido on/off (color, grosor y duración en el menú)
+	  - P                  -> abre / cierra el MENÚ (controles, efectos y opciones)
+
+	NOVEDADES v8:
+	  - Botón "Rebote como antes" (como la v6) y el ángulo mínimo de rampa ahora puede ser 0.
+	  - El rebote fuerte en rampas ocurre al mirar hacia abajo; si no miras abajo rebota mucho menos.
+	  - Se ven los pies al mirar hacia abajo en primera persona (se puede apagar en el menú).
+
+	NOVEDADES v7:
+	  - El rebote solo es fuerte en rampas de 45° o más (ajustable); en suelo plano casi no rebota.
+	  - Cada rebote seguido devuelve un poquito menos de impulso (ajustable).
+	  - Modo de gravedad (tecla T o deslizador en el menú).
+	  - Bunny hop hacia atrás: con S yendo de espaldas no frenas y sigues ganando velocidad.
+	  - Estela del recorrido con colores, grosor y duración, que se puede apagar (tecla Y).
+
+	CÓMO USARLO:
+	  1. En Roblox Studio ve a StarterPlayer > StarterPlayerScripts.
+	  2. Inserta un LocalScript (¡LocalScript, no Script!) y pega TODO este código.
+	  3. Dale a Play. Arriba saldrá un aviso 9 segundos: si lo ves, el script está corriendo.
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Debris = game:GetService("Debris")
+local Lighting = game:GetService("Lighting")
+
+local player = Players.LocalPlayer
+
+-- ================= CONFIGURACIÓN =================
+local TECLA_ACTIVAR = Enum.KeyCode.B
+local TECLA_COHETE = Enum.KeyCode.R
+local TECLA_PISTOLA = Enum.KeyCode.One
+local TECLA_CUCHILLO = Enum.KeyCode.Two
+local TECLA_ANTERIOR = Enum.KeyCode.E -- vuelve al arma que tenías antes
+local TECLA_VISTA = Enum.KeyCode.V    -- primera / tercera persona
+local TECLA_GRAFICOS = Enum.KeyCode.G -- gráficos bajos
+local TECLA_MARCA = Enum.KeyCode.M    -- marca del último salto
+local TECLA_MENU = Enum.KeyCode.P     -- menú
+local TECLA_GRAVEDAD = Enum.KeyCode.T -- cambia la gravedad
+local TECLA_ESTELA = Enum.KeyCode.Y   -- estela on/off
+
+-- Bunny hop
+local GANANCIA_POR_SALTO = 0.09 -- +9 % de velocidad en cada salto seguido
+local GANANCIA_PLANA = 3        -- + studs/seg fijos extra en cada salto (ayuda a arrancar)
+local VELOCIDAD_MAX = 180       -- límite de velocidad horizontal con bunny hop (studs/seg)
+local AIR_STRAFE = true         -- ganar velocidad girando en el aire
+local AIRE_CAP = 5              -- más alto = ganas más velocidad al hacer strafe
+local AIRE_ACEL = 24            -- aceleración en el aire
+local BONUS_GIRO = true         -- bonus extra: D + girar a la derecha / A + girar a la izquierda
+local GANANCIA_GIRO = 10        -- studs/seg ganados por cada radián que giras (más alto = más rápido)
+local GANANCIA_GIRO_MAX = 50    -- máximo de velocidad ganada por segundo con este bonus
+local AGARRE_CURVA = 1          -- A/D + mouse: cuánto sigue tu velocidad a la cámara (1 = exacto, 0 = off)
+local GIRO_W = 5                -- solo W en el aire: rad/seg con los que giras hacia donde miras (0 = off)
+local FRENO_AIRE = 1.5          -- S en el aire frena suavemente (0 = off)
+local BHOP_ATRAS = true         -- bunny hop de espaldas: con S yendo hacia atrás no frenas y sigues ganando velocidad
+local AGARRE_SUELO = 14         -- más alto = resbalas menos en el suelo
+local GRACIA_SUELO = 0.05       -- segundos al aterrizar sin fricción (para saltar a tiempo)
+local TIEMPO_RESET = 0.25       -- tiempo en el suelo antes de perder la racha
+local RECARGA_SALTO = 0.12
+local FORZAR_SALTO = true       -- si el juego casi no deja saltar, sube la potencia
+local DEPURAR = false           -- true = muestra información de diagnóstico en pantalla
+
+-- Cámara y cuchillo
+local FORZAR_PRIMERA_PERSONA = true
+local MOSTRAR_VIEWMODEL = true
+local FOV_VIEWMODEL = 68
+local DISTANCIA_TERCERA = 12    -- distancia de la cámara en tercera persona
+local HOMBRO_TERCERA = Vector3.new(2, 0.6, 0) -- desplazamiento sobre el hombro
+local POS_VIEWMODEL = Vector3.new(0.95, -0.8, -1.55) -- derecha / abajo / adelante
+local ESCALA_VIEWMODEL = 0.95
+
+-- Pistola
+local POS_PISTOLA = Vector3.new(0.75, -0.7, -1.5) -- derecha / abajo / adelante
+local COOLDOWN_PISTOLA = 0.16
+local ALCANCE_PISTOLA = 500
+local DISPERSION_PISTOLA = 0.5 -- grados de dispersión
+
+-- Cohetes
+local COOLDOWN_COHETE = 0.8
+local VELOCIDAD_COHETE = 150
+local ALCANCE_COHETE = 400
+local RADIO_EXPLOSION = 24
+local FUERZA_COHETE = 115
+local SESGO_VERTICAL = 0.9      -- empuje extra hacia arriba (más alto = sales más vertical)
+local MULT_VERTICAL = 1.5       -- multiplica la fuerza hacia arriba
+local MULT_HORIZONTAL = 1.6     -- multiplica la fuerza hacia los lados (más velocidad)
+local VELOCIDAD_MAX_COHETE = 320
+local VELOCIDAD_MAX_VERTICAL = 230 -- tope de velocidad hacia arriba (evita salir volando al espacio)
+
+-- Marca del último salto
+local MARCA_ACTIVA = true       -- empieza encendida
+local COLOR_MARCA = Color3.fromRGB(80, 220, 255)
+
+-- Rebote (estilo Evade) y límite de velocidad
+local REBOTE_MIN = 65           -- velocidad de caída mínima para rebotar (un salto normal no rebota)
+local REBOTE_MAX = 250          -- tope de velocidad hacia arriba al rebotar
+local REBOTE_RAMPA = 0.45       -- empuje hacia los lados al rebotar en una rampa
+local REBOTE_SUAVE = 0.08       -- parte del rebote que queda en superficies menos inclinadas que el ángulo mínimo
+local REBOTE_RACHA_TIEMPO = 3   -- segundos sin rebotar en una rampa para reiniciar la pérdida por rebote
+local PERDIDA_MINIMA = 0.5      -- el rebote nunca baja de esta fracción del original
+local PIES_DESDE = 15           -- grados mirando abajo en los que empiezan a aparecer los pies
+local PIES_COMPLETO = 40        -- grados mirando abajo en los que se ven del todo
+
+-- Gravedad: la tecla T pasa de una a otra (también hay un deslizador en el menú)
+local GRAVEDADES = {
+	{ nombre = "Normal", mult = 1 },
+	{ nombre = "Baja", mult = 0.6 },
+	{ nombre = "Luna", mult = 0.25 },
+	{ nombre = "Alta", mult = 1.6 },
+	{ nombre = "Pesada", mult = 2.5 },
+}
+
+-- Valores iniciales de las opciones del menú
+local opciones = {
+	menuAbierto = false,
+	armas = true,
+	cohetes = true,
+	exceso = true,       -- false = la velocidad se limita a "limiteNormal"
+	limiteNormal = 40,
+	rebote = true,
+	fuerzaRebote = 0.8,  -- parte de la velocidad de caída que se devuelve hacia arriba
+	anguloRebote = 45,   -- grados mínimos de la rampa para rebotar de verdad
+	reboteClasico = false,   -- true = rebote como en la v6 (sin ángulo mínimo, sin mirar abajo, sin pérdida)
+	soloMirandoAbajo = true, -- el rebote fuerte en rampas solo ocurre al mirar hacia abajo
+	anguloMirada = 35,       -- grados hacia abajo que debes mirar para rebotar con fuerza
+	reboteSinMirar = 25,     -- % del rebote que queda si no miras hacia abajo
+	verPies = true,          -- ver los pies al mirar hacia abajo (primera persona)
+	perdidaRebote = 6,   -- % menos de impulso en cada rebote seguido
+	bhopAtras = true,    -- bunny hop hacia atrás
+	gravedad = 1,        -- multiplicador de gravedad del personaje (1 = normal)
+	estela = true,       -- estela del recorrido
+	estelaColor = 1,     -- número del color en la lista ESTELAS
+	estelaGrosor = 2,    -- alto de la estela (studs)
+	estelaDuracion = 1.5, -- segundos que dura la estela
+	fov = math.floor((workspace.CurrentCamera and workspace.CurrentCamera.FieldOfView or 70) + 0.5),
+	sacudida = true,
+	balanceo = true,
+	disparos = true,     -- estelas y chispas de la pistola
+	explosiones = true,  -- efecto visual de la explosión
+}
+-- =================================================
+
+local activo = true
+local velH = Vector3.zero
+local enRacha = false
+local cadena = 0
+local ultimoSalto = 0
+local tiempoSuelo = 0
+local limiteAire = VELOCIDAD_MAX
+local ultimoPedidoSalto = 0
+local lv = nil -- LinearVelocity que mantiene el impulso en el aire
+local fuerzaGrav = nil -- VectorForce que cambia la gravedad de tu personaje
+local yawPrevio = nil -- orientación horizontal de la cámara en el cuadro anterior
+local armaActual = "cuchillo"  -- "cuchillo" o "pistola"
+local armaAnterior = "pistola" -- el arma que tenías antes (tecla E)
+local ultimoDisparo = -10
+local retrocesoPistola = 0
+
+local sacudida = 0
+local retroceso = 0
+local ultimoCohete = -10
+local inicioDraw = os.clock()
+local inicioAccion = -10
+local tipoAccion = "ninguna"
+local ladoTajo = 1
+
+local caidaPrevia = 0
+local ultimoRebote = -10
+local rebotesSeguidos = 0
+local ultimoReboteFuerte = -10
+
+local function topeVelocidad(maximo)
+	if opciones.exceso then return maximo end
+	return math.min(maximo, opciones.limiteNormal)
+end
+
+local terceraPersona = not FORZAR_PRIMERA_PERSONA -- se cambia con V
+local graficosBajos = false
+local marcaActiva = MARCA_ACTIVA
+
+-- Carpeta local para nuestros efectos (los gráficos bajos no la tocan)
+local efectos = Instance.new("Folder")
+efectos.Name = "EfectosCS"
+efectos.Parent = workspace
+
+-- ================= HUD =================
+local gui = Instance.new("ScreenGui")
+gui.Name = "CSMovimiento"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 3
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local function crearLabel(posY, alto, tam, fuente)
+	local l = Instance.new("TextLabel")
+	l.AnchorPoint = Vector2.new(0.5, 1)
+	l.Position = UDim2.new(0.5, 0, 1, posY)
+	l.Size = UDim2.fromOffset(300, alto)
+	l.BackgroundTransparency = 1
+	l.Font = fuente
+	l.TextSize = tam
+	l.TextColor3 = Color3.new(1, 1, 1)
+	l.TextStrokeTransparency = 0.4
+	l.Text = ""
+	l.Parent = gui
+	return l
+end
+
+local velLabel = crearLabel(-90, 40, 34, Enum.Font.GothamBold)
+local cadenaLabel = crearLabel(-64, 20, 15, Enum.Font.GothamMedium)
+local coheteLabel = crearLabel(-44, 20, 14, Enum.Font.GothamMedium)
+local armaLabel = crearLabel(-22, 20, 14, Enum.Font.GothamMedium)
+armaLabel.Size = UDim2.fromOffset(520, 20)
+local debugLabel = crearLabel(-150, 20, 13, Enum.Font.Code)
+local opcionesLabel = crearLabel(-4, 18, 12, Enum.Font.Gotham)
+opcionesLabel.Size = UDim2.fromOffset(820, 18)
+opcionesLabel.TextColor3 = Color3.fromRGB(190, 190, 200)
+cadenaLabel.TextColor3 = Color3.fromRGB(210, 210, 220)
+debugLabel.TextColor3 = Color3.fromRGB(255, 255, 120)
+
+local ayuda = Instance.new("TextLabel")
+ayuda.AnchorPoint = Vector2.new(0.5, 0)
+ayuda.Position = UDim2.new(0.5, 0, 0, 10)
+ayuda.Size = UDim2.fromOffset(660, 80)
+ayuda.BackgroundTransparency = 0.45
+ayuda.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
+ayuda.Font = Enum.Font.Gotham
+ayuda.TextSize = 14
+ayuda.TextColor3 = Color3.new(1, 1, 1)
+ayuda.TextWrapped = true
+ayuda.Text = "ESPACIO mantenido = bunny hop · A/D + girar mouse en el aire = más velocidad · R = cohete · 1 = pistola, 2 = cuchillo, E = arma anterior · clic = disparar / tajo, clic derecho = puñalada · P = MENÚ · B = bhop on/off · V = tercera persona · G = gráficos bajos · M = marca de salto"
+ayuda.Parent = gui
+Instance.new("UICorner", ayuda).CornerRadius = UDim.new(0, 8)
+task.delay(9, function()
+	if ayuda then ayuda:Destroy() end
+end)
+
+-- ================= PIEZAS DEL CUCHILLO =================
+-- Sistema del cuchillo: la hoja apunta hacia -Z, el mango hacia +Z
+local PIEL = Color3.fromRGB(226, 178, 140)
+local GUANTE = Color3.fromRGB(35, 35, 40)
+local MANGA = Color3.fromRGB(58, 70, 98)
+
+local ESPEC_CUCHILLO = {
+	{ nombre = "Mango", tam = Vector3.new(0.22, 0.22, 0.95), pos = Vector3.new(0, 0, 0.15),
+		color = Color3.fromRGB(30, 30, 35), material = Enum.Material.SmoothPlastic },
+	{ nombre = "Guarda", tam = Vector3.new(0.5, 0.3, 0.12), pos = Vector3.new(0, 0, -0.38),
+		color = Color3.fromRGB(90, 90, 100), material = Enum.Material.Metal },
+	{ nombre = "Hoja", tam = Vector3.new(0.07, 0.36, 1.0), pos = Vector3.new(0, 0, -0.94),
+		color = Color3.fromRGB(205, 210, 220), material = Enum.Material.Metal },
+	{ nombre = "Lomo", tam = Vector3.new(0.09, 0.05, 0.95), pos = Vector3.new(0, 0.2, -0.93),
+		color = Color3.fromRGB(70, 72, 80), material = Enum.Material.Metal },
+	{ nombre = "Punta", tam = Vector3.new(0.07, 0.255, 0.255), pos = Vector3.new(0, 0, -1.44),
+		color = Color3.fromRGB(205, 210, 220), material = Enum.Material.Metal,
+		rot = CFrame.Angles(math.rad(45), 0, 0) },
+}
+
+local ESPEC_PISTOLA = {
+	{ nombre = "Corredera", tam = Vector3.new(0.2, 0.2, 1.0), pos = Vector3.new(0, 0.2, -0.35),
+		color = Color3.fromRGB(55, 58, 66), material = Enum.Material.Metal },
+	{ nombre = "Armazon", tam = Vector3.new(0.18, 0.14, 0.7), pos = Vector3.new(0, 0.04, -0.3),
+		color = Color3.fromRGB(35, 36, 42), material = Enum.Material.SmoothPlastic },
+	{ nombre = "Empunadura", tam = Vector3.new(0.2, 0.55, 0.3), pos = Vector3.new(0, -0.05, 0.12),
+		color = Color3.fromRGB(28, 28, 32), material = Enum.Material.SmoothPlastic,
+		rot = CFrame.Angles(math.rad(-12), 0, 0) },
+	{ nombre = "Boca", tam = Vector3.new(0.11, 0.11, 0.06), pos = Vector3.new(0, 0.2, -0.88),
+		color = Color3.fromRGB(10, 10, 12), material = Enum.Material.Metal },
+	{ nombre = "Mira", tam = Vector3.new(0.05, 0.06, 0.06), pos = Vector3.new(0, 0.33, 0.12),
+		color = Color3.fromRGB(10, 10, 12), material = Enum.Material.Metal },
+}
+
+local ESPEC_MANO = {
+	{ nombre = "Palma", tam = Vector3.new(0.34, 0.3, 0.5), pos = Vector3.new(0, 0, 0.12),
+		color = GUANTE, material = Enum.Material.SmoothPlastic },
+	{ nombre = "Dedos", tam = Vector3.new(0.36, 0.13, 0.42), pos = Vector3.new(0, -0.15, 0.08),
+		color = GUANTE, material = Enum.Material.SmoothPlastic },
+	{ nombre = "Pulgar", tam = Vector3.new(0.13, 0.13, 0.3), pos = Vector3.new(-0.15, 0.12, -0.1),
+		color = GUANTE, material = Enum.Material.SmoothPlastic, rot = CFrame.Angles(0, math.rad(-20), 0) },
+	{ nombre = "Muneca", tam = Vector3.new(0.44, 0.4, 0.3), pos = Vector3.new(0.03, -0.03, 0.55),
+		color = PIEL, material = Enum.Material.SmoothPlastic },
+	{ nombre = "Antebrazo", tam = Vector3.new(0.46, 0.46, 2.3), pos = Vector3.new(0.12, -0.27, 1.85),
+		color = MANGA, material = Enum.Material.Fabric, rot = CFrame.Angles(math.rad(14), 0, 0) },
+}
+
+local function construirPartes(lista, escala, padre)
+	local partes = {}
+	for _, s in ipairs(lista) do
+		local p = Instance.new("Part")
+		p.Name = s.nombre
+		p.Size = s.tam * escala
+		p.Color = s.color
+		p.Material = s.material
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.CastShadow = false
+		p.Parent = padre
+		table.insert(partes, { part = p, offset = CFrame.new(s.pos * escala) * (s.rot or CFrame.identity) })
+	end
+	return partes
+end
+
+-- ================= VIEWMODEL (cuchillo en cámara) =================
+-- Se dibuja en un ViewportFrame: siempre queda encima y no se mete en las paredes
+local guiVM = Instance.new("ScreenGui")
+guiVM.Name = "ViewmodelCS"
+guiVM.ResetOnSpawn = false
+guiVM.IgnoreGuiInset = true
+guiVM.DisplayOrder = 1
+guiVM.Parent = player:WaitForChild("PlayerGui")
+
+local vp = Instance.new("ViewportFrame")
+vp.Size = UDim2.fromScale(1, 1)
+vp.BackgroundTransparency = 1
+vp.Ambient = Color3.fromRGB(175, 175, 175)
+vp.LightColor = Color3.fromRGB(255, 250, 240)
+vp.LightDirection = Vector3.new(0.3, -0.7, -0.6)
+vp.Visible = false
+vp.Parent = guiVM
+
+local camVM = Instance.new("Camera")
+camVM.FieldOfView = FOV_VIEWMODEL
+camVM.CFrame = CFrame.new()
+camVM.Parent = vp
+vp.CurrentCamera = camVM
+
+local mira = Instance.new("Frame")
+mira.AnchorPoint = Vector2.new(0.5, 0.5)
+mira.Position = UDim2.fromScale(0.5, 0.5)
+mira.Size = UDim2.fromOffset(4, 4)
+mira.BackgroundColor3 = Color3.fromRGB(120, 255, 140)
+mira.BorderSizePixel = 0
+mira.ZIndex = 5
+mira.Parent = guiVM
+
+local partesCuchilloVM, partesPistolaVM, partesManoVM = {}, {}, {}
+if MOSTRAR_VIEWMODEL then
+	partesCuchilloVM = construirPartes(ESPEC_CUCHILLO, ESCALA_VIEWMODEL, vp)
+	partesPistolaVM = construirPartes(ESPEC_PISTOLA, ESCALA_VIEWMODEL, vp)
+	partesManoVM = construirPartes(ESPEC_MANO, ESCALA_VIEWMODEL, vp)
+end
+
+local function mostrarPartes(lista, visible)
+	local t = visible and 0 or 1
+	for _, a in ipairs(lista) do
+		if a.part.Transparency ~= t then
+			a.part.Transparency = t
+		end
+	end
+end
+
+-- Cuchillo en tercera persona (solo si alejas la cámara)
+local partes3P = {}
+local partes3PCuchillo = {}
+local partes3PPistola = {}
+local function crearCuchillo3P(character)
+	for _, a in ipairs(partes3P) do
+		if a.part then a.part:Destroy() end
+	end
+	partes3PCuchillo = construirPartes(ESPEC_CUCHILLO, 1, character)
+	partes3PPistola = construirPartes(ESPEC_PISTOLA, 1, character)
+	partes3P = {}
+	for _, a in ipairs(partes3PCuchillo) do table.insert(partes3P, a) end
+	for _, a in ipairs(partes3PPistola) do table.insert(partes3P, a) end
+end
+
+-- ================= MARCA DEL ÚLTIMO SALTO =================
+local function crearParteEfecto(nombre, forma, tam, transparencia)
+	local p = Instance.new("Part")
+	p.Name = nombre
+	p.Shape = forma
+	p.Size = tam
+	p.Color = COLOR_MARCA
+	p.Material = Enum.Material.Neon
+	p.Transparency = transparencia
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	return p
+end
+
+-- Los cilindros de Roblox apuntan en X: se giran 90° para dejarlos de pie
+local DE_PIE = CFrame.Angles(0, 0, math.rad(90))
+
+local disco = crearParteEfecto("MarcaDisco", Enum.PartType.Cylinder, Vector3.new(0.12, 3, 3), 0.35)
+local pilar = crearParteEfecto("MarcaPilar", Enum.PartType.Cylinder, Vector3.new(6, 0.2, 0.2), 0.5)
+
+local cartel = Instance.new("BillboardGui")
+cartel.Size = UDim2.fromOffset(180, 22)
+cartel.StudsOffsetWorldSpace = Vector3.new(0, 4, 0)
+cartel.AlwaysOnTop = true
+cartel.Parent = pilar
+
+local textoMarca = Instance.new("TextLabel")
+textoMarca.Size = UDim2.fromScale(1, 1)
+textoMarca.BackgroundTransparency = 1
+textoMarca.Font = Enum.Font.GothamBold
+textoMarca.TextSize = 14
+textoMarca.TextColor3 = COLOR_MARCA
+textoMarca.TextStrokeTransparency = 0.3
+textoMarca.Parent = cartel
+
+local posMarca = nil
+local ultimaMarca = -10
+
+local function marcarSalto()
+	if not marcaActiva then return end
+	if os.clock() - ultimaMarca < 0.2 then return end
+
+	local ch = player.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = { ch, efectos }
+	rp.RespectCanCollide = true
+	local r = workspace:Raycast(root.Position, Vector3.new(0, -15, 0), rp)
+	if not r then return end
+
+	ultimaMarca = os.clock()
+	posMarca = r.Position
+	disco.CFrame = CFrame.new(posMarca + Vector3.new(0, 0.08, 0)) * DE_PIE
+	pilar.CFrame = CFrame.new(posMarca + Vector3.new(0, 3, 0)) * DE_PIE
+	disco.Parent = efectos
+	pilar.Parent = efectos
+
+	-- Onda que se expande
+	local onda = crearParteEfecto("MarcaOnda", Enum.PartType.Cylinder, Vector3.new(0.06, 2, 2), 0.4)
+	onda.CFrame = disco.CFrame
+	onda.Parent = efectos
+	TweenService:Create(onda, TweenInfo.new(0.45), {
+		Size = Vector3.new(0.06, 9, 9),
+		Transparency = 1,
+	}):Play()
+	Debris:AddItem(onda, 0.5)
+end
+
+local function alternarMarca()
+	marcaActiva = not marcaActiva
+	if not marcaActiva then
+		disco.Parent = nil
+		pilar.Parent = nil
+		posMarca = nil
+	end
+end
+
+-- ================= GRAVEDAD =================
+local function nombreGravedad()
+	for _, g in ipairs(GRAVEDADES) do
+		if math.abs(g.mult - opciones.gravedad) < 0.01 then return g.nombre end
+	end
+	return string.format("x%.2f", opciones.gravedad)
+end
+
+local function ciclarGravedad()
+	local actual = 0
+	for i, g in ipairs(GRAVEDADES) do
+		if math.abs(g.mult - opciones.gravedad) < 0.01 then actual = i end
+	end
+	opciones.gravedad = GRAVEDADES[actual % #GRAVEDADES + 1].mult
+end
+
+-- Una fuerza suma o resta peso: la gravedad solo cambia para tu personaje
+RunService.Stepped:Connect(function()
+	if not fuerzaGrav or not fuerzaGrav.Parent then return end
+	local root = fuerzaGrav.Parent
+	local ch = root.Parent
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	local estado = hum and hum:GetState()
+	if not hum or hum.Sit or hum.PlatformStand or estado == Enum.HumanoidStateType.Swimming
+		or estado == Enum.HumanoidStateType.Climbing or estado == Enum.HumanoidStateType.Seated then
+		fuerzaGrav.Force = Vector3.zero
+		return
+	end
+	fuerzaGrav.Force = Vector3.new(0, root.AssemblyMass * workspace.Gravity * (1 - opciones.gravedad), 0)
+end)
+
+-- ================= ESTELA DEL RECORRIDO =================
+local COLOR_VEL_LENTO = Color3.fromRGB(80, 220, 255)
+local COLOR_VEL_RAPIDO = Color3.fromRGB(255, 70, 70)
+local ARCOIRIS = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 70, 70)),
+	ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 225, 80)),
+	ColorSequenceKeypoint.new(0.34, Color3.fromRGB(90, 255, 120)),
+	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(80, 220, 255)),
+	ColorSequenceKeypoint.new(0.67, Color3.fromRGB(90, 110, 255)),
+	ColorSequenceKeypoint.new(0.84, Color3.fromRGB(220, 90, 255)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 70, 70)),
+})
+local ESTELAS = {
+	{ nombre = "Cian", color = Color3.fromRGB(80, 220, 255) },
+	{ nombre = "Rojo", color = Color3.fromRGB(255, 70, 70) },
+	{ nombre = "Verde", color = Color3.fromRGB(90, 255, 120) },
+	{ nombre = "Morado", color = Color3.fromRGB(190, 100, 255) },
+	{ nombre = "Amarillo", color = Color3.fromRGB(255, 225, 80) },
+	{ nombre = "Blanco", color = Color3.fromRGB(255, 255, 255) },
+	{ nombre = "Arcoíris", especial = "arcoiris", secuencia = ARCOIRIS },
+	{ nombre = "Velocidad", especial = "velocidad", etiqueta = "VEL",
+		secuencia = ColorSequence.new(COLOR_VEL_LENTO, COLOR_VEL_RAPIDO) },
+}
+
+local estela, estelaA0, estelaA1 = nil, nil, nil
+
+local function aplicarEstela()
+	if not estela or not estela.Parent then return end
+	local e = ESTELAS[opciones.estelaColor] or ESTELAS[1]
+	estela.Enabled = opciones.estela
+	estela.Lifetime = opciones.estelaDuracion
+	local mitad = opciones.estelaGrosor / 2
+	estelaA0.Position = Vector3.new(0, mitad, 0)
+	estelaA1.Position = Vector3.new(0, -mitad, 0)
+	if e.especial == "arcoiris" then
+		estela.Color = e.secuencia
+	elseif e.color then
+		estela.Color = ColorSequence.new(e.color)
+	end
+end
+
+local function crearEstela(root)
+	estelaA0 = Instance.new("Attachment")
+	estelaA0.Name = "EstelaA0"
+	estelaA0.Parent = root
+	estelaA1 = Instance.new("Attachment")
+	estelaA1.Name = "EstelaA1"
+	estelaA1.Parent = root
+
+	estela = Instance.new("Trail")
+	estela.Name = "EstelaCS"
+	estela.Attachment0 = estelaA0
+	estela.Attachment1 = estelaA1
+	estela.LightEmission = 1
+	estela.FaceCamera = true
+	estela.MinLength = 0.05
+	estela.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.15),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	estela.Parent = root
+	aplicarEstela()
+end
+
+-- El modo "Velocidad" cambia el color de la estela según lo rápido que vas
+RunService.RenderStepped:Connect(function()
+	if not estela or not estela.Parent then return end
+	estela.Enabled = opciones.estela
+	local e = ESTELAS[opciones.estelaColor]
+	if e and e.especial == "velocidad" then
+		local v = estela.Parent.AssemblyLinearVelocity
+		local rapidez = Vector3.new(v.X, 0, v.Z).Magnitude
+		estela.Color = ColorSequence.new(COLOR_VEL_LENTO:Lerp(COLOR_VEL_RAPIDO, math.clamp(rapidez / VELOCIDAD_MAX, 0, 1)))
+	end
+end)
+
+-- ================= PRIMERA / TERCERA PERSONA =================
+local zoomMaxOriginal = player.CameraMaxZoomDistance
+local zoomMinOriginal = player.CameraMinZoomDistance
+
+local function aplicarVista()
+	local ok, err = pcall(function()
+		if terceraPersona then
+			player.CameraMode = Enum.CameraMode.Classic
+			player.CameraMaxZoomDistance = math.max(DISTANCIA_TERCERA, player.CameraMaxZoomDistance)
+			player.CameraMinZoomDistance = DISTANCIA_TERCERA
+			player.CameraMaxZoomDistance = DISTANCIA_TERCERA
+		else
+			player.CameraMinZoomDistance = zoomMinOriginal
+			player.CameraMaxZoomDistance = zoomMaxOriginal
+			player.CameraMode = Enum.CameraMode.LockFirstPerson
+			UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		end
+	end)
+	if not ok then warn("CSMovimiento (vista): " .. tostring(err)) end
+
+	UserInputService.MouseIconEnabled = opciones.menuAbierto or not terceraPersona
+
+	local ch = player.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if hum and not terceraPersona then
+		hum.AutoRotate = true
+		hum.CameraOffset = Vector3.zero
+	end
+	if ch then
+		-- Volver a mostrar el cuerpo (en primera persona se oculta en cada cuadro)
+		for _, inst in ipairs(ch:GetDescendants()) do
+			if inst:IsA("BasePart") then
+				inst.LocalTransparencyModifier = 0
+			end
+		end
+	end
+end
+
+-- En tercera persona: mouse fijo al centro y el personaje mira hacia donde mira la cámara
+RunService:BindToRenderStep("TerceraPersonaCS", Enum.RenderPriority.Camera.Value + 1, function()
+	if not terceraPersona then return end
+	local ch = player.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	local cam = workspace.CurrentCamera
+	if not hum or not root or not cam or hum.Health <= 0 then return end
+
+	hum.CameraOffset = HOMBRO_TERCERA
+	if opciones.menuAbierto then
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		UserInputService.MouseIconEnabled = true
+		return
+	end
+	UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+	UserInputService.MouseIconEnabled = false
+
+	if hum.Sit or hum.PlatformStand or hum:GetState() == Enum.HumanoidStateType.Climbing then
+		hum.AutoRotate = true
+		return
+	end
+	hum.AutoRotate = false
+	local look = cam.CFrame.LookVector
+	local plano = Vector3.new(look.X, 0, look.Z)
+	if plano.Magnitude > 0.05 then
+		root.CFrame = CFrame.lookAt(root.Position, root.Position + plano.Unit)
+	end
+end)
+
+-- ================= GRÁFICOS BAJOS =================
+local originales = {} -- [objeto] = { propiedad = valor anterior }
+local conexionesGraficos = {}
+local versionGraficos = 0
+
+local function cambiar(obj, prop, valor)
+	pcall(function()
+		local anterior = obj[prop]
+		if anterior == valor then return end
+		originales[obj] = originales[obj] or {}
+		if originales[obj][prop] == nil then
+			originales[obj][prop] = anterior
+		end
+		obj[prop] = valor
+	end)
+end
+
+local function simplificar(obj)
+	if obj:IsDescendantOf(efectos) then return end
+	-- No tocar los personajes
+	local modelo = obj:FindFirstAncestorOfClass("Model")
+	if modelo and modelo:FindFirstChildOfClass("Humanoid") then return end
+
+	if obj:IsA("BasePart") and not obj:IsA("Terrain") then
+		cambiar(obj, "CastShadow", false)
+		cambiar(obj, "Reflectance", 0)
+		if obj.Anchored then
+			cambiar(obj, "Material", Enum.Material.SmoothPlastic)
+		end
+	elseif obj:IsA("Decal") then -- incluye Texture
+		cambiar(obj, "Transparency", 1)
+	elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam")
+		or obj:IsA("Smoke") or obj:IsA("Fire") or obj:IsA("Sparkles")
+		or obj:IsA("PostEffect") or obj:IsA("Clouds") then
+		cambiar(obj, "Enabled", false)
+	elseif obj:IsA("Atmosphere") then
+		cambiar(obj, "Density", 0)
+	end
+end
+
+local function alternarGraficos()
+	graficosBajos = not graficosBajos
+	versionGraficos += 1
+	local version = versionGraficos
+
+	if graficosBajos then
+		cambiar(Lighting, "GlobalShadows", false)
+		local terreno = workspace.Terrain
+		cambiar(terreno, "WaterWaveSize", 0)
+		cambiar(terreno, "WaterWaveSpeed", 0)
+		cambiar(terreno, "WaterReflectance", 0)
+
+		for _, raiz in ipairs({ workspace, Lighting }) do
+			table.insert(conexionesGraficos, raiz.DescendantAdded:Connect(simplificar))
+		end
+		-- Por tandas, para no congelar el juego en mapas grandes
+		task.spawn(function()
+			for _, raiz in ipairs({ workspace, Lighting }) do
+				for i, obj in ipairs(raiz:GetDescendants()) do
+					if version ~= versionGraficos then return end
+					simplificar(obj)
+					if i % 500 == 0 then task.wait() end
+				end
+			end
+		end)
+	else
+		for _, c in ipairs(conexionesGraficos) do c:Disconnect() end
+		conexionesGraficos = {}
+		for obj, props in pairs(originales) do
+			for prop, valor in pairs(props) do
+				pcall(function() obj[prop] = valor end)
+			end
+		end
+		originales = {}
+	end
+end
+
+-- ================= PREPARAR PERSONAJE =================
+local function prepararPersonaje(character)
+	local hum = character:WaitForChild("Humanoid")
+	local root = character:WaitForChild("HumanoidRootPart")
+	task.wait()
+
+	velH = Vector3.zero
+	enRacha = false
+	cadena = 0
+	tiempoSuelo = 0
+	limiteAire = VELOCIDAD_MAX
+	inicioDraw = os.clock()
+	caidaPrevia = 0
+	rebotesSeguidos = 0
+
+	-- Restricción que mantiene la velocidad horizontal en el aire
+	-- (sin ella, el Humanoid frena al personaje y no se gana velocidad)
+	local att = Instance.new("Attachment")
+	att.Name = "BhopAtt"
+	att.Parent = root
+
+	lv = Instance.new("LinearVelocity")
+	lv.Name = "BhopVel"
+	lv.Attachment0 = att
+	lv.RelativeTo = Enum.ActuatorRelativeTo.World
+	lv.VelocityConstraintMode = Enum.VelocityConstraintMode.Plane
+	lv.PrimaryTangentAxis = Vector3.new(1, 0, 0)
+	lv.SecondaryTangentAxis = Vector3.new(0, 0, 1)
+	lv.PlaneVelocity = Vector2.zero
+	lv.MaxForce = math.huge
+	lv.Enabled = false
+	lv.Parent = root
+
+	if FORZAR_SALTO then
+		pcall(function()
+			hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+			if hum.UseJumpPower then
+				if hum.JumpPower < 30 then hum.JumpPower = 50 end
+			else
+				if hum.JumpHeight < 4 then hum.JumpHeight = 7.2 end
+			end
+		end)
+	end
+
+	crearCuchillo3P(character)
+
+	-- Gravedad propia del personaje (la fuerza se ajusta cada paso de física)
+	local attGrav = Instance.new("Attachment")
+	attGrav.Name = "GravAtt"
+	attGrav.Parent = root
+	fuerzaGrav = Instance.new("VectorForce")
+	fuerzaGrav.Name = "GravedadCS"
+	fuerzaGrav.Attachment0 = attGrav
+	fuerzaGrav.RelativeTo = Enum.ActuatorRelativeTo.World
+	fuerzaGrav.ApplyAtCenterOfMass = true
+	fuerzaGrav.Force = Vector3.zero
+	fuerzaGrav.Parent = root
+
+	crearEstela(root)
+
+	-- Marca también los saltos normales (con el bunny hop apagado)
+	hum.StateChanged:Connect(function(_, nuevo)
+		if nuevo == Enum.HumanoidStateType.Jumping then
+			marcarSalto()
+		end
+	end)
+end
+
+aplicarVista()
+
+player.CharacterAdded:Connect(prepararPersonaje)
+if player.Character then
+	task.spawn(prepararPersonaje, player.Character)
+end
+
+-- ================= BUNNY HOP + AIR STRAFE =================
+local function reiniciarRacha()
+	rebotesSeguidos = 0
+	velH = Vector3.zero
+	enRacha = false
+	cadena = 0
+	tiempoSuelo = 0
+	limiteAire = VELOCIDAD_MAX
+end
+
+local function potenciaSalto(hum)
+	if hum.UseJumpPower then
+		return hum.JumpPower
+	end
+	return math.sqrt(2 * workspace.Gravity * hum.JumpHeight)
+end
+
+UserInputService.JumpRequest:Connect(function()
+	ultimoPedidoSalto = os.clock()
+end)
+
+local function mantieneSalto()
+	if UserInputService:GetFocusedTextBox() then return false end
+	return UserInputService:IsKeyDown(Enum.KeyCode.Space)
+		or UserInputService:IsGamepadButtonDown(Enum.UserInputType.Gamepad1, Enum.KeyCode.ButtonA)
+		or (os.clock() - ultimoPedidoSalto) < 0.12
+end
+
+local function desactivarLV()
+	if lv and lv.Parent then lv.Enabled = false end
+end
+
+local function tecla(codigo)
+	if UserInputService:GetFocusedTextBox() then return false end
+	return UserInputService:IsKeyDown(codigo)
+end
+
+local function girarVector(v, angulo)
+	return CFrame.Angles(0, angulo, 0):VectorToWorldSpace(v)
+end
+
+-- Velocidad del piso (para no resbalar ni quedarte atrás en plataformas móviles)
+local function velocidadPiso(ch, root)
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = { ch, efectos }
+	rp.RespectCanCollide = true
+	local r = workspace:Raycast(root.Position, Vector3.new(0, -8, 0), rp)
+	if not r then return Vector3.zero end
+	local v = r.Instance:GetVelocityAtPosition(r.Position)
+	return Vector3.new(v.X, 0, v.Z)
+end
+
+-- Rebote estilo Evade: se detecta el suelo o la rampa justo antes de chocar
+local function intentarRebote(ch, hum, root, vel, dt)
+	local caida = math.max(-vel.Y, caidaPrevia)
+	caidaPrevia = math.max(-vel.Y, 0)
+	if not opciones.rebote or os.clock() - ultimoRebote < 0.2 then return false end
+	if caida < math.max(REBOTE_MIN, potenciaSalto(hum) * 1.25) then return false end
+
+	local alturaPies = hum.RigType == Enum.HumanoidRigType.R6 and 3 or (hum.HipHeight + root.Size.Y / 2)
+	local radio = 1
+	local largo = math.max(alturaPies - radio, 0.5) + caida * dt * 2 + 0.5
+
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = { ch, efectos }
+	rp.RespectCanCollide = true
+	rp.IgnoreWater = true
+	local r = workspace:Spherecast(root.Position, radio, Vector3.new(vel.X * dt, -largo, vel.Z * dt), rp)
+	if not r or r.Normal.Y < 0.2 then return false end
+
+	-- Inclinación de la superficie: 0° = suelo plano, 90° = pared
+	local angulo = math.deg(math.acos(math.clamp(r.Normal.Y, -1, 1)))
+	local clasico = opciones.reboteClasico -- "como antes": todo rebota igual que en la v6
+	local rampaFuerte = clasico or angulo >= opciones.anguloRebote - 0.5
+	if os.clock() - ultimoReboteFuerte > REBOTE_RACHA_TIEMPO then
+		rebotesSeguidos = 0
+	end
+	-- Cada rebote seguido devuelve un poquito menos de impulso
+	local perdida = 1
+	if not clasico then
+		perdida = math.max(PERDIDA_MINIMA, 1 - (opciones.perdidaRebote / 100) * rebotesSeguidos)
+		-- El rebote fuerte solo ocurre al mirar hacia abajo; si no, rebota mucho menos
+		if opciones.soloMirandoAbajo then
+			local camR = workspace.CurrentCamera
+			local abajo = camR and -camR.CFrame.LookVector.Y or 0
+			if abajo < math.sin(math.rad(opciones.anguloMirada)) then
+				perdida *= opciones.reboteSinMirar / 100
+			end
+		end
+	end
+
+	local horizontal = Vector3.new(vel.X, 0, vel.Z)
+	if enRacha and velH.Magnitude > horizontal.Magnitude then
+		horizontal = velH
+	end
+	local rapidezAntes = horizontal.Magnitude
+	local subida = caida * opciones.fuerzaRebote * perdida
+	if not rampaFuerte then
+		-- Suelo o rampa suave: casi no rebota
+		subida *= REBOTE_SUAVE
+	end
+	if subida < 6 and not clasico then return false end
+
+	-- En rampas (del ángulo mínimo en adelante): chocar de frente te lanza más arriba y la pendiente te empuja
+	local inclinacion = Vector3.new(r.Normal.X, 0, r.Normal.Z)
+	if rampaFuerte and inclinacion.Magnitude > 0.05 then
+		local contra = math.max(0, -horizontal:Dot(inclinacion.Unit))
+		subida += contra * inclinacion.Magnitude * 0.8 * perdida
+		horizontal += inclinacion * caida * REBOTE_RAMPA * perdida
+		-- La rampa puede desviarte, pero no quitarte rapidez
+		if horizontal.Magnitude < rapidezAntes then
+			horizontal = horizontal.Magnitude > 0.01 and horizontal.Unit * rapidezAntes or inclinacion.Unit * rapidezAntes
+		end
+	end
+
+	limiteAire = topeVelocidad(VELOCIDAD_MAX_COHETE)
+	if horizontal.Magnitude > limiteAire then
+		horizontal = horizontal.Unit * limiteAire
+	end
+	subida = math.min(subida, REBOTE_MAX)
+
+	velH = horizontal
+	enRacha = true
+	ultimoSalto = os.clock()
+	ultimoRebote = ultimoSalto
+	if rampaFuerte then
+		rebotesSeguidos += 1
+		ultimoReboteFuerte = ultimoSalto
+	end
+	tiempoSuelo = 0
+	caidaPrevia = 0
+
+	marcarSalto()
+	if lv and lv.Parent then
+		lv.PlaneVelocity = Vector2.new(velH.X, velH.Z)
+		lv.Enabled = true
+	end
+	hum:ChangeState(Enum.HumanoidStateType.Freefall)
+	root.AssemblyLinearVelocity = Vector3.new(velH.X, subida, velH.Z)
+	return true
+end
+
+-- 1 = solo D (derecha), -1 = solo A (izquierda), 0 = ninguna o las dos
+local function ladoStrafe()
+	if UserInputService:GetFocusedTextBox() then return 0 end
+	local d = UserInputService:IsKeyDown(Enum.KeyCode.D)
+	local a = UserInputService:IsKeyDown(Enum.KeyCode.A)
+	if d and not a then return 1 end
+	if a and not d then return -1 end
+	return 0
+end
+
+RunService.Stepped:Connect(function(_, dt)
+	local ch = player.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	if not hum or not root or hum.Health <= 0 then return end
+
+	-- Cuánto giró la cámara desde el paso anterior (+ = izquierda, - = derecha)
+	local giroCamara = 0
+	do
+		local cam = workspace.CurrentCamera
+		if cam then
+			local look = cam.CFrame.LookVector
+			local yaw = math.atan2(-look.X, -look.Z)
+			if yawPrevio then
+				giroCamara = (yaw - yawPrevio + math.pi) % (2 * math.pi) - math.pi
+			end
+			yawPrevio = yaw
+		end
+	end
+
+	-- No interferir al nadar, trepar o ir sentado
+	local estadoHum = hum:GetState()
+	if hum.Sit or hum.PlatformStand or estadoHum == Enum.HumanoidStateType.Swimming
+		or estadoHum == Enum.HumanoidStateType.Climbing
+		or estadoHum == Enum.HumanoidStateType.Seated then
+		reiniciarRacha()
+		desactivarLV()
+		caidaPrevia = 0
+		return
+	end
+
+	if intentarRebote(ch, hum, root, root.AssemblyLinearVelocity, dt) then return end
+
+	local ahora = os.clock()
+	local vel = root.AssemblyLinearVelocity
+	local actualH = Vector3.new(vel.X, 0, vel.Z)
+	local suelo = hum.FloorMaterial ~= Enum.Material.Air
+	local enAire = (not suelo) or (ahora - ultimoSalto < RECARGA_SALTO)
+
+	if enAire then
+		tiempoSuelo = 0
+		if enRacha then
+			-- Si chocamos con algo, aceptamos la velocidad real
+			if actualH.Magnitude < velH.Magnitude * 0.9 then
+				velH = actualH
+			end
+
+			local velAntes = velH.Magnitude
+			local lado = ladoStrafe() -- 1 = D, -1 = A
+			local w = tecla(Enum.KeyCode.W)
+			local s = tecla(Enum.KeyCode.S)
+
+			-- Bunny hop hacia atrás: con S yendo de espaldas a la cámara no frenas,
+			-- sigues ganando velocidad y la dirección te sigue
+			local lookPlano = nil
+			do
+				local camAtras = workspace.CurrentCamera
+				if camAtras then
+					local lk = camAtras.CFrame.LookVector
+					local plano = Vector3.new(lk.X, 0, lk.Z)
+					if plano.Magnitude > 0.05 then lookPlano = plano.Unit end
+				end
+			end
+			local atras = false
+			if BHOP_ATRAS and opciones.bhopAtras and s and not w and lookPlano and velH.Magnitude > 1 then
+				atras = velH.Unit:Dot(lookPlano) < -0.3
+			end
+			local frenando = s and not w and not atras
+			local estable = sacudida < 0.005 -- la sacudida de una explosión no cuenta como giro
+
+			if velAntes > 1 and estable then
+				if lado ~= 0 then
+					-- Agarre en curvas: A + girar a la izquierda / D + girar a la derecha
+					-- la velocidad gira junto con la cámara, sin derrapar ni perder rapidez
+					if -giroCamara * lado > 0 then
+						velH = girarVector(velH, math.clamp(giroCamara, -0.35, 0.35) * AGARRE_CURVA)
+					end
+				elseif w and GIRO_W > 0 then
+					-- Solo W: la velocidad se dirige hacia donde miras
+					local cam = workspace.CurrentCamera
+					local look = cam and cam.CFrame.LookVector
+					if look and math.abs(look.Y) < 0.99 then
+						local yawV = math.atan2(-velH.X, -velH.Z)
+						local yawC = math.atan2(-look.X, -look.Z)
+						local ang = (yawC - yawV + math.pi) % (2 * math.pi) - math.pi
+						if math.abs(ang) < math.rad(110) then
+							velH = girarVector(velH, math.clamp(ang, -GIRO_W * dt, GIRO_W * dt))
+						end
+					end
+				elseif atras and GIRO_W > 0 and lookPlano then
+					-- Solo S yendo de espaldas: la velocidad se dirige hacia atrás de la cámara
+					local yawV = math.atan2(-velH.X, -velH.Z)
+					local yawD = math.atan2(lookPlano.X, lookPlano.Z)
+					local ang = (yawD - yawV + math.pi) % (2 * math.pi) - math.pi
+					if math.abs(ang) < math.rad(110) then
+						velH = girarVector(velH, math.clamp(ang, -GIRO_W * dt, GIRO_W * dt))
+					end
+				end
+			end
+
+			-- Air strafe (aceleración al estilo Half-Life / Source)
+			if AIR_STRAFE and not frenando then
+				local dir = hum.MoveDirection
+				dir = Vector3.new(dir.X, 0, dir.Z)
+				if dir.Magnitude > 0.1 then
+					dir = dir.Unit
+					local velMax = hum.WalkSpeed
+					local deseada = math.min(velMax, AIRE_CAP)
+					local falta = deseada - velH:Dot(dir)
+					if falta > 0 then
+						velH += dir * math.min(AIRE_ACEL * velMax * dt, falta)
+					end
+				end
+			end
+
+			-- El strafe nunca te frena: solo puedes ganar velocidad
+			if velH.Magnitude < velAntes and velH.Magnitude > 0.01 then
+				velH = velH.Unit * velAntes
+			end
+
+			-- Frenar a propósito con S
+			if frenando then
+				velH *= math.max(0, 1 - FRENO_AIRE * dt)
+			end
+
+			-- Bonus por girar: D + giro a la derecha, o A + giro a la izquierda
+			if BONUS_GIRO and estable and velH.Magnitude > 1 then
+				-- giroCamara es negativo al girar a la derecha y positivo a la izquierda
+				local giro = -giroCamara * lado
+				if giro > 0 then
+					giro = math.min(giro, 0.35)
+					local extra = math.min(giro * GANANCIA_GIRO, GANANCIA_GIRO_MAX * dt)
+					velH += velH.Unit * extra
+				end
+			end
+
+			local tope = topeVelocidad(limiteAire)
+			if velH.Magnitude > tope then
+				velH = velH.Unit * tope
+			end
+
+			if lv and lv.Parent then
+				lv.PlaneVelocity = Vector2.new(velH.X, velH.Z)
+				lv.Enabled = true
+			end
+			root.AssemblyLinearVelocity = Vector3.new(velH.X, vel.Y, velH.Z)
+		else
+			velH = actualH
+			desactivarLV()
+		end
+	else
+		-- En el suelo
+		desactivarLV()
+		if activo and mantieneSalto() then
+			-- Salto automático conservando la velocidad del aire
+			local base = velH
+			if not enRacha or base.Magnitude < actualH.Magnitude then
+				base = actualH
+			end
+			if base.Magnitude < 1 then
+				local md = hum.MoveDirection * hum.WalkSpeed
+				base = Vector3.new(md.X, 0, md.Z)
+			end
+
+			limiteAire = VELOCIDAD_MAX
+			if base.Magnitude > 0.1 then
+				-- Si llegas más rápido que el límite (por un cohete) no pierdes esa velocidad al saltar
+				local tope = math.max(VELOCIDAD_MAX, math.min(base.Magnitude, VELOCIDAD_MAX_COHETE))
+				limiteAire = tope
+				local nueva = math.min(base.Magnitude * (1 + GANANCIA_POR_SALTO) + GANANCIA_PLANA, tope)
+				velH = base.Unit * topeVelocidad(nueva)
+			else
+				velH = Vector3.zero
+			end
+
+			enRacha = true
+			cadena += 1
+			ultimoSalto = ahora
+			tiempoSuelo = 0
+
+			if lv and lv.Parent then
+				lv.PlaneVelocity = Vector2.new(velH.X, velH.Z)
+				lv.Enabled = true
+			end
+			marcarSalto()
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+			root.AssemblyLinearVelocity = Vector3.new(velH.X, math.max(vel.Y, potenciaSalto(hum)), velH.Z)
+		else
+			tiempoSuelo += dt
+
+			-- Fricción: te agarras al suelo, frenas rápido y doblas cerrado
+			if tiempoSuelo > GRACIA_SUELO then
+				local md = hum.MoveDirection
+				local objetivo = Vector3.new(md.X, 0, md.Z) * hum.WalkSpeed + velocidadPiso(ch, root)
+				local nueva = actualH:Lerp(objetivo, 1 - math.exp(-AGARRE_SUELO * dt))
+				root.AssemblyLinearVelocity = Vector3.new(nueva.X, vel.Y, nueva.Z)
+				velH = nueva
+			end
+
+			if tiempoSuelo > TIEMPO_RESET then
+				reiniciarRacha()
+			end
+		end
+	end
+end)
+
+-- ================= COHETES (rocket jump) =================
+local cohetes = {}
+
+local function empujarJugador(posExp)
+	local ch = player.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not root or not hum or hum.Health <= 0 then return end
+
+	local delta = root.Position - posExp
+	local dist = delta.Magnitude
+	if dist > RADIO_EXPLOSION then return end
+
+	local frac = 1 - dist / RADIO_EXPLOSION
+	local dir = dist > 0.05 and delta.Unit or Vector3.yAxis
+	dir = (dir + Vector3.new(0, SESGO_VERTICAL, 0)).Unit
+	local fuerza = FUERZA_COHETE * (0.3 + 0.7 * frac)
+
+	local vel = root.AssemblyLinearVelocity
+	local nuevaH = Vector3.new(vel.X, 0, vel.Z) + Vector3.new(dir.X, 0, dir.Z) * fuerza * MULT_HORIZONTAL
+	local nuevaY = math.min(math.max(vel.Y, 0) + dir.Y * fuerza * MULT_VERTICAL, VELOCIDAD_MAX_VERTICAL)
+
+	limiteAire = topeVelocidad(VELOCIDAD_MAX_COHETE)
+	if nuevaH.Magnitude > limiteAire then
+		nuevaH = nuevaH.Unit * limiteAire
+	end
+
+	velH = nuevaH
+	enRacha = true
+	ultimoSalto = os.clock()
+	tiempoSuelo = 0
+
+	root.AssemblyLinearVelocity = Vector3.new(nuevaH.X, nuevaY, nuevaH.Z)
+	hum:ChangeState(Enum.HumanoidStateType.Freefall)
+	if opciones.sacudida then
+		sacudida = math.max(sacudida, 0.03 + 0.1 * frac)
+	end
+end
+
+local function explotar(pos)
+	if not opciones.explosiones then
+		empujarJugador(pos)
+		return
+	end
+	-- Efecto visual (sin presión: el empuje lo controlamos nosotros)
+	local ex = Instance.new("Explosion")
+	ex.BlastPressure = 0
+	ex.BlastRadius = 8
+	ex.DestroyJointRadiusPercent = 0
+	ex.ExplosionType = Enum.ExplosionType.NoCraters
+	ex.Position = pos
+	ex.Parent = workspace
+
+	local flash = Instance.new("Part")
+	flash.Shape = Enum.PartType.Ball
+	flash.Size = Vector3.new(2, 2, 2)
+	flash.Material = Enum.Material.Neon
+	flash.Color = Color3.fromRGB(255, 160, 40)
+	flash.Transparency = 0.15
+	flash.Anchored = true
+	flash.CanCollide = false
+	flash.CanQuery = false
+	flash.CanTouch = false
+	flash.CastShadow = false
+	flash.Position = pos
+	flash.Parent = efectos
+	local d = RADIO_EXPLOSION * 0.9
+	TweenService:Create(flash, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = Vector3.new(d, d, d),
+		Transparency = 1,
+	}):Play()
+	Debris:AddItem(flash, 0.5)
+
+	empujarJugador(pos)
+end
+
+local function dispararCohete()
+	local ahora = os.clock()
+	if ahora - ultimoCohete < COOLDOWN_COHETE then return end
+
+	local cam = workspace.CurrentCamera
+	local ch = player.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not cam or not ch or not hum or hum.Health <= 0 then return end
+	ultimoCohete = ahora
+
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = { ch }
+	rp.RespectCanCollide = true
+
+	local cf = cam.CFrame
+	local apuntado = workspace:Raycast(cf.Position, cf.LookVector * ALCANCE_COHETE, rp)
+	local head = ch:FindFirstChild("Head")
+	local desde = (terceraPersona and head) and head.Position or cf.Position
+
+	-- En tercera persona el cohete sale del personaje hacia el punto de la mira
+	if terceraPersona then
+		local meta = apuntado and apuntado.Position or (cf.Position + cf.LookVector * ALCANCE_COHETE)
+		apuntado = workspace:Raycast(desde, (meta - desde) * 1.02, rp)
+	end
+
+	-- Pared pegada: explota ahí mismo
+	if apuntado and apuntado.Distance < 2.2 then
+		explotar(apuntado.Position + apuntado.Normal * 0.4)
+		retroceso = 1
+		return
+	end
+
+	local origen = desde + cf.LookVector * 1.5 + cf.RightVector * 0.7 - cf.UpVector * 0.5
+	if terceraPersona then origen = desde end
+	local objetivo = apuntado and apuntado.Position or (cf.Position + cf.LookVector * ALCANCE_COHETE)
+	local dir = objetivo - origen
+	dir = dir.Magnitude > 0.1 and dir.Unit or cf.LookVector
+
+	local p = Instance.new("Part")
+	p.Name = "Cohete"
+	p.Size = Vector3.new(0.4, 0.4, 1.6)
+	p.Color = Color3.fromRGB(120, 125, 135)
+	p.Material = Enum.Material.Metal
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	p.CFrame = CFrame.lookAt(origen, origen + dir)
+
+	local cola = Instance.new("Attachment")
+	cola.Position = Vector3.new(0, 0, 0.85)
+	cola.Parent = p
+
+	local fuego = Instance.new("ParticleEmitter")
+	fuego.Texture = "rbxasset://textures/particles/fire_main.dds"
+	fuego.Rate = 120
+	fuego.Lifetime = NumberRange.new(0.2, 0.4)
+	fuego.Speed = NumberRange.new(2, 6)
+	fuego.EmissionDirection = Enum.NormalId.Back
+	fuego.LightEmission = 1
+	fuego.LightInfluence = 0
+	fuego.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1.2),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	fuego.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	fuego.Parent = cola
+
+	local humo = Instance.new("ParticleEmitter")
+	humo.Texture = "rbxasset://textures/particles/smoke_main.dds"
+	humo.Rate = 70
+	humo.Lifetime = NumberRange.new(0.8, 1.4)
+	humo.Speed = NumberRange.new(0, 2)
+	humo.Color = ColorSequence.new(Color3.fromRGB(190, 190, 190))
+	humo.LightInfluence = 0.5
+	humo.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.8),
+		NumberSequenceKeypoint.new(1, 2.4),
+	})
+	humo.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.4),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	humo.Parent = cola
+
+	local luz = Instance.new("PointLight")
+	luz.Color = Color3.fromRGB(255, 150, 60)
+	luz.Range = 12
+	luz.Brightness = 2
+	luz.Parent = p
+
+	p.Parent = efectos
+
+	table.insert(cohetes, { part = p, pos = origen, dir = dir, recorrido = 0, rp = rp })
+	retroceso = 1
+end
+
+RunService.Heartbeat:Connect(function(dt)
+	for i = #cohetes, 1, -1 do
+		local c = cohetes[i]
+		local paso = VELOCIDAD_COHETE * dt
+		local r = workspace:Raycast(c.pos, c.dir * paso, c.rp)
+		if r then
+			explotar(r.Position + r.Normal * 0.4)
+			c.part:Destroy()
+			table.remove(cohetes, i)
+		else
+			c.pos += c.dir * paso
+			c.recorrido += paso
+			c.part.CFrame = CFrame.lookAt(c.pos, c.pos + c.dir)
+			if c.recorrido >= ALCANCE_COHETE then
+				explotar(c.pos)
+				c.part:Destroy()
+				table.remove(cohetes, i)
+			end
+		end
+	end
+end)
+
+-- ================= ARMAS: CAMBIAR (1 / 2 / E) Y PISTOLA =================
+local function cambiarArma(nombre)
+	if nombre == armaActual then return end
+	armaAnterior = armaActual
+	armaActual = nombre
+	inicioDraw = os.clock() -- animación de sacar el arma
+	tipoAccion = "ninguna"
+end
+
+local function dispararPistola()
+	local ahora = os.clock()
+	if ahora - ultimoDisparo < COOLDOWN_PISTOLA then return end
+	if ahora - inicioDraw < 0.25 then return end
+
+	local cam = workspace.CurrentCamera
+	local ch = player.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not cam or not ch or not hum or hum.Health <= 0 then return end
+	ultimoDisparo = ahora
+	retrocesoPistola = 1
+
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = { ch }
+	rp.RespectCanCollide = true
+
+	local cf = cam.CFrame
+	local disp = math.rad(DISPERSION_PISTOLA)
+	local dir = (cf * CFrame.Angles((math.random() - 0.5) * disp, (math.random() - 0.5) * disp, 0)).LookVector
+	local res = workspace:Raycast(cf.Position, dir * ALCANCE_PISTOLA, rp)
+	local destino = res and res.Position or (cf.Position + dir * ALCANCE_PISTOLA)
+	local origen = cf.Position + cf.LookVector * 1.2 + cf.RightVector * 0.55 - cf.UpVector * 0.4
+	local head = ch:FindFirstChild("Head")
+	if terceraPersona and head then
+		origen = head.Position + cf.RightVector * 1.2 - cf.UpVector * 0.8
+	end
+
+	-- Estela de la bala
+	local largo = (destino - origen).Magnitude
+	if opciones.disparos and largo > 0.5 then
+		local trazo = Instance.new("Part")
+		trazo.Anchored = true
+		trazo.CanCollide = false
+		trazo.CanQuery = false
+		trazo.CanTouch = false
+		trazo.CastShadow = false
+		trazo.Material = Enum.Material.Neon
+		trazo.Color = Color3.fromRGB(255, 220, 120)
+		trazo.Transparency = 0.2
+		trazo.Size = Vector3.new(0.08, 0.08, largo)
+		trazo.CFrame = CFrame.lookAt(origen, destino) * CFrame.new(0, 0, -largo / 2)
+		trazo.Parent = efectos
+		TweenService:Create(trazo, TweenInfo.new(0.1), { Transparency = 1 }):Play()
+		Debris:AddItem(trazo, 0.15)
+	end
+
+	-- Chispa en el punto de impacto
+	if opciones.disparos and res then
+		local chispa = Instance.new("Part")
+		chispa.Shape = Enum.PartType.Ball
+		chispa.Anchored = true
+		chispa.CanCollide = false
+		chispa.CanQuery = false
+		chispa.CanTouch = false
+		chispa.CastShadow = false
+		chispa.Material = Enum.Material.Neon
+		chispa.Color = Color3.fromRGB(255, 170, 60)
+		chispa.Size = Vector3.new(0.4, 0.4, 0.4)
+		chispa.Position = destino
+		chispa.Parent = efectos
+		TweenService:Create(chispa, TweenInfo.new(0.15), {
+			Size = Vector3.new(1.4, 1.4, 1.4),
+			Transparency = 1,
+		}):Play()
+		Debris:AddItem(chispa, 0.2)
+	end
+end
+
+-- ================= ANIMACIONES DEL CUCHILLO =================
+-- Cada fotograma: { t, { x, y, z, rotX, rotY, rotZ (grados) } }
+local FRAMES_TAJO = {
+	{ t = 0, v = { 0, 0, 0, 0, 0, 0 } },
+	{ t = 0.22, v = { 0.5, 0.1, 0.1, 10, -35, 25 } },
+	{ t = 0.55, v = { -0.9, -0.05, -0.35, -20, 55, -40 } },
+	{ t = 1, v = { 0, 0, 0, 0, 0, 0 } },
+}
+local FRAMES_PUNALADA = {
+	{ t = 0, v = { 0, 0, 0, 0, 0, 0 } },
+	{ t = 0.25, v = { 0.1, -0.05, 0.25, 8, 0, 0 } },
+	{ t = 0.5, v = { -0.15, 0.05, -0.85, -8, 6, 0 } },
+	{ t = 1, v = { 0, 0, 0, 0, 0, 0 } },
+}
+local DURACION = { tajo = 0.45, punalada = 0.55 }
+
+local function interpolar(frames, t)
+	for i = 1, #frames - 1 do
+		local a, b = frames[i], frames[i + 1]
+		if t <= b.t then
+			local f = (t - a.t) / (b.t - a.t)
+			f = f * f * (3 - 2 * f)
+			local r = {}
+			for k = 1, 6 do
+				r[k] = a.v[k] + (b.v[k] - a.v[k]) * f
+			end
+			return r
+		end
+	end
+	return frames[#frames].v
+end
+
+local BASE_ROT = CFrame.Angles(math.rad(12), math.rad(22), math.rad(-8))
+local BASE_ROT_PISTOLA = CFrame.Angles(math.rad(2), math.rad(5), 0)
+local bobT = 0
+local bobAmp = 0
+local aireLerp = 0
+local swayX, swayY = 0, 0
+local ultimaCamCF = nil
+
+-- Partes del cuerpo que se muestran al mirar hacia abajo (piernas, pies y calzado)
+local NOMBRES_PIES = {
+	LeftFoot = true, RightFoot = true, LeftLowerLeg = true, RightLowerLeg = true,
+	LeftUpperLeg = true, RightUpperLeg = true, ["Left Leg"] = true, ["Right Leg"] = true,
+}
+local cachePies = setmetatable({}, { __mode = "k" })
+
+local function esParteDePie(inst)
+	local c = cachePies[inst]
+	if c ~= nil then return c end
+	local r = NOMBRES_PIES[inst.Name] == true
+	if not r and inst.Parent and inst.Parent:IsA("Accessory") then
+		for _, a in ipairs(inst:GetChildren()) do
+			if a:IsA("Attachment") and (a.Name:find("Foot") or a.Name:find("Leg")) then
+				r = true
+				break
+			end
+		end
+	end
+	cachePies[inst] = r
+	return r
+end
+
+local function actualizarVisual(dt)
+	local cam = workspace.CurrentCamera
+	local ch = player.Character
+	local head = ch and ch:FindFirstChild("Head")
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not cam or not head or not root or not hum or hum.Health <= 0 then
+		vp.Visible = false
+		return
+	end
+
+	local primera = (cam.CFrame.Position - head.Position).Magnitude < 1.5
+	local usarVM = primera and MOSTRAR_VIEWMODEL
+
+	-- Balanceo del cuchillo según el movimiento del mouse
+	local camCF = cam.CFrame
+	if ultimaCamCF then
+		local rel = ultimaCamCF:ToObjectSpace(camCF)
+		local rx, ry = rel:ToEulerAnglesYXZ()
+		swayX = swayX + math.clamp(-ry, -0.1, 0.1) * 1.5
+		swayY = swayY + math.clamp(-rx, -0.1, 0.1) * 1.5
+	end
+	ultimaCamCF = camCF
+	if not opciones.balanceo then
+		swayX, swayY = 0, 0
+	end
+	local decaer = math.min(1, dt * 9)
+	swayX = math.clamp(swayX * (1 - decaer), -0.18, 0.18)
+	swayY = math.clamp(swayY * (1 - decaer), -0.18, 0.18)
+
+	-- Sacudida de cámara (explosiones)
+	if sacudida > 0.0005 then
+		cam.CFrame = cam.CFrame * CFrame.Angles(
+			(math.random() - 0.5) * sacudida,
+			(math.random() - 0.5) * sacudida,
+			(math.random() - 0.5) * sacudida * 0.6
+		)
+		sacudida = sacudida * (1 - math.min(1, dt * 6))
+	else
+		sacudida = 0
+	end
+
+	retroceso = retroceso * (1 - math.min(1, dt * 10))
+	retrocesoPistola = retrocesoPistola * (1 - math.min(1, dt * 14))
+
+	if usarVM then
+		-- Ocultar el cuerpo del jugador (solo se ve el viewmodel),
+		-- salvo los pies, que aparecen poco a poco al mirar hacia abajo
+		local visPies = 1 -- 1 = oculto, 0 = visible
+		if opciones.verPies then
+			local abajoDeg = math.deg(math.asin(math.clamp(-cam.CFrame.LookVector.Y, -1, 1)))
+			visPies = 1 - math.clamp((abajoDeg - PIES_DESDE) / (PIES_COMPLETO - PIES_DESDE), 0, 1)
+		end
+		for _, inst in ipairs(ch:GetDescendants()) do
+			if inst:IsA("BasePart") then
+				inst.LocalTransparencyModifier = esParteDePie(inst) and visPies or 1
+			end
+		end
+
+		local v = root.AssemblyLinearVelocity
+		local rapidez = Vector3.new(v.X, 0, v.Z).Magnitude
+		local suelo = hum.FloorMaterial ~= Enum.Material.Air
+
+		-- Bamboleo al caminar / flotar en el aire
+		local objetivoAmp = (suelo and math.clamp(rapidez / 16, 0, 2)) or 0
+		bobAmp = bobAmp + (objetivoAmp - bobAmp) * math.min(1, dt * 8)
+		bobT += dt * (5 + rapidez * 0.18)
+		aireLerp = aireLerp + ((suelo and 0 or 1) - aireLerp) * math.min(1, dt * 6)
+		local bob = Vector3.new(
+			math.sin(bobT) * 0.03 * bobAmp,
+			-math.abs(math.cos(bobT)) * 0.035 * bobAmp,
+			0
+		) + Vector3.new(0, -0.05, 0.04) * aireLerp
+		if not opciones.balanceo then bob = Vector3.zero end
+
+		-- Animación de sacar el cuchillo
+		local d = math.clamp((os.clock() - inicioDraw) / 0.55, 0, 1)
+		local easeD = 1 - (1 - d) ^ 3
+		local draw = Vector3.new(0.3 * (1 - easeD), -1.3 * (1 - easeD), 0)
+		local drawRot = math.rad(-50 * (1 - easeD))
+
+		-- Tajo / puñalada
+		local off = Vector3.zero
+		local rotA = Vector3.zero
+		local dur = armaActual == "cuchillo" and DURACION[tipoAccion] or nil
+		if dur then
+			local ts = (os.clock() - inicioAccion) / dur
+			if ts >= 0 and ts < 1 then
+				local r
+				if tipoAccion == "tajo" then
+					r = interpolar(FRAMES_TAJO, ts)
+					off = Vector3.new(r[1] * ladoTajo, r[2], r[3])
+					rotA = Vector3.new(r[4], r[5] * ladoTajo, r[6] * ladoTajo)
+				else
+					r = interpolar(FRAMES_PUNALADA, ts)
+					off = Vector3.new(r[1], r[2], r[3])
+					rotA = Vector3.new(r[4], r[5], r[6])
+				end
+			end
+		end
+
+		local esPistola = armaActual == "pistola"
+		mostrarPartes(partesCuchilloVM, not esPistola)
+		mostrarPartes(partesPistolaVM, esPistola)
+
+		local posBase = esPistola and POS_PISTOLA or POS_VIEWMODEL
+		local rotBase = esPistola and BASE_ROT_PISTOLA or BASE_ROT
+		local kick = esPistola and retrocesoPistola or 0
+		local pos = posBase + bob + draw + off + Vector3.new(0, -0.05 * retroceso + 0.03 * kick, 0.12 * retroceso + 0.2 * kick)
+		local vmCF = CFrame.new(pos) * rotBase * CFrame.Angles(
+			swayY + drawRot + math.rad(rotA.X) + math.rad(8) * retroceso + math.rad(10) * kick,
+			swayX + math.rad(rotA.Y),
+			math.rad(rotA.Z)
+		)
+
+		for _, a in ipairs(partesManoVM) do
+			a.part.CFrame = vmCF * a.offset
+		end
+		for _, a in ipairs(esPistola and partesPistolaVM or partesCuchilloVM) do
+			a.part.CFrame = vmCF * a.offset
+		end
+		vp.Visible = opciones.armas
+	else
+		vp.Visible = false
+
+		-- Cuchillo en la mano (tercera persona)
+		local mano = ch:FindFirstChild("RightHand") or ch:FindFirstChild("Right Arm")
+		if mano and #partes3P > 0 then
+			local att = mano:FindFirstChild("RightGripAttachment")
+			local posMano = att and att.WorldPosition or mano.Position
+			local dir = (root.CFrame.LookVector + Vector3.new(0, -0.15, 0)).Unit
+			local base = CFrame.lookAt(posMano, posMano + dir)
+			for _, a in ipairs(partes3PCuchillo) do
+				if a.part.Parent then
+					a.part.Transparency = (opciones.armas and armaActual == "cuchillo") and 0 or 1
+					a.part.CFrame = base * a.offset
+				end
+			end
+			for _, a in ipairs(partes3PPistola) do
+				if a.part.Parent then
+					a.part.Transparency = (opciones.armas and armaActual == "pistola") and 0 or 1
+					a.part.CFrame = base * a.offset
+				end
+			end
+		end
+	end
+end
+
+RunService:BindToRenderStep("ViewmodelCS", Enum.RenderPriority.Camera.Value + 2, actualizarVisual)
+
+-- ================= HUD (texto) =================
+RunService.RenderStepped:Connect(function()
+	local ch = player.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not root then return end
+
+	local v = root.AssemblyLinearVelocity
+	local rapidez = Vector3.new(v.X, 0, v.Z).Magnitude
+	velLabel.Text = tostring(math.floor(rapidez + 0.5))
+	velLabel.TextColor3 = Color3.new(1, 1, 1):Lerp(Color3.fromRGB(255, 80, 60), math.clamp(rapidez / VELOCIDAD_MAX, 0, 1))
+
+	if not activo then
+		cadenaLabel.Text = "Bunny hop: OFF (B)"
+	elseif cadena > 0 then
+		cadenaLabel.Text = "Saltos seguidos: " .. cadena
+	else
+		cadenaLabel.Text = ""
+	end
+
+	coheteLabel.Visible = opciones.cohetes
+	armaLabel.Visible = opciones.armas
+	local resto = COOLDOWN_COHETE - (os.clock() - ultimoCohete)
+	if resto > 0 then
+		coheteLabel.Text = "[R] Cohete: recargando..."
+		coheteLabel.TextColor3 = Color3.fromRGB(255, 170, 90)
+	else
+		coheteLabel.Text = "[R] Cohete: LISTO"
+		coheteLabel.TextColor3 = Color3.fromRGB(120, 255, 140)
+	end
+
+	if armaActual == "pistola" then
+		armaLabel.Text = "> [1] PISTOLA <     [2] cuchillo     [E] anterior"
+	else
+		armaLabel.Text = "[1] pistola     > [2] CUCHILLO <     [E] anterior"
+	end
+
+	opcionesLabel.Text = string.format("[P] menú   [V] %s   [G] gráficos %s   [M] marca %s   [T] gravedad %s   [Y] estela %s",
+		terceraPersona and "3ª persona" or "1ª persona",
+		graficosBajos and "BAJOS" or "normales",
+		marcaActiva and "ON" or "OFF",
+		nombreGravedad(),
+		opciones.estela and "ON" or "OFF")
+
+	if posMarca then
+		textoMarca.Text = string.format("Último salto · %d studs", math.floor((root.Position - posMarca).Magnitude + 0.5))
+	end
+
+	if DEPURAR and hum then
+		debugLabel.Text = string.format("suelo=%s  espacio=%s  racha=%s  lv=%s",
+			tostring(hum.FloorMaterial ~= Enum.Material.Air),
+			tostring(mantieneSalto()),
+			tostring(enRacha),
+			tostring(lv ~= nil and lv.Enabled))
+	end
+end)
+
+-- ================= MENÚ =================
+local function construirMenu()
+	local FONDO = Color3.fromRGB(22, 23, 31)
+	local FILA = Color3.fromRGB(35, 37, 49)
+	local ACENTO = Color3.fromRGB(80, 220, 255)
+	local APAGADO = Color3.fromRGB(80, 82, 96)
+	local BLANCO = Color3.new(1, 1, 1)
+
+	local pantalla = Instance.new("ScreenGui")
+	pantalla.Name = "MenuCS"
+	pantalla.ResetOnSpawn = false
+	pantalla.DisplayOrder = 10
+	pantalla.Parent = player:WaitForChild("PlayerGui")
+
+	local function crear(clase, props, padre)
+		local o = Instance.new(clase)
+		for k, v in pairs(props) do o[k] = v end
+		o.Parent = padre
+		return o
+	end
+	local function redondear(o)
+		crear("UICorner", { CornerRadius = UDim.new(0, 8) }, o)
+	end
+	local function texto(padre, contenido, pos, tam, extra)
+		local l = crear("TextLabel", {
+			BackgroundTransparency = 1, Position = pos, Size = tam, Text = contenido,
+			Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = BLANCO,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, padre)
+		if extra then
+			for k, v in pairs(extra) do l[k] = v end
+		end
+		return l
+	end
+	local function boton(padre, contenido, pos, tam)
+		local b = crear("TextButton", {
+			Position = pos, Size = tam, Text = contenido, Font = Enum.Font.GothamBold,
+			TextSize = 13, TextColor3 = BLANCO, BackgroundColor3 = FILA, BorderSizePixel = 0,
+		}, padre)
+		redondear(b)
+		return b
+	end
+
+	-- Botón siempre visible (útil en pantallas táctiles)
+	local abrir = boton(pantalla, "MENÚ [P]", UDim2.new(0, 10, 0.5, -16), UDim2.fromOffset(90, 32))
+
+	local ventana = crear("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(460, 420), BackgroundColor3 = FONDO,
+		BorderSizePixel = 0, Visible = false, Active = true,
+	}, pantalla)
+	redondear(ventana)
+	local escala = crear("UIScale", {}, ventana)
+
+	-- Un botón "Modal" libera el mouse incluso en primera persona
+	crear("TextButton", {
+		Size = UDim2.fromOffset(1, 1), BackgroundTransparency = 1, Text = "", Modal = true,
+	}, ventana)
+
+	texto(ventana, "MOVIMIENTO CS", UDim2.fromOffset(16, 8), UDim2.fromOffset(300, 30),
+		{ Font = Enum.Font.GothamBold, TextSize = 18, TextColor3 = ACENTO })
+	local cerrar = boton(ventana, "X", UDim2.new(1, -42, 0, 8), UDim2.fromOffset(30, 30))
+
+	local paginas, pestanas, refrescos = {}, {}, {}
+	local arrastrando = nil
+
+	local function mostrarPagina(nombre)
+		for n, p in pairs(paginas) do
+			p.Visible = n == nombre
+			pestanas[n].BackgroundColor3 = n == nombre and ACENTO or FILA
+			pestanas[n].TextColor3 = n == nombre and FONDO or BLANCO
+		end
+	end
+
+	for i, nombre in ipairs({ "Opciones", "Efectos", "Controles" }) do
+		pestanas[nombre] = boton(ventana, nombre, UDim2.fromOffset(16 + (i - 1) * 144, 48), UDim2.fromOffset(140, 30))
+		local pagina = crear("ScrollingFrame", {
+			Position = UDim2.fromOffset(16, 88), Size = UDim2.new(1, -32, 1, -100),
+			BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 5,
+			CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		}, ventana)
+		crear("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, pagina)
+		paginas[nombre] = pagina
+		pestanas[nombre].Activated:Connect(function() mostrarPagina(nombre) end)
+	end
+
+	local orden = 0
+	local function fila(pagina, alto)
+		orden += 1
+		local f = crear("Frame", {
+			Size = UDim2.new(1, -10, 0, alto), BackgroundColor3 = FILA,
+			BorderSizePixel = 0, LayoutOrder = orden,
+		}, paginas[pagina])
+		redondear(f)
+		return f
+	end
+
+	local function interruptor(pagina, nombre, leer, cambiarValor)
+		local f = fila(pagina, 36)
+		texto(f, nombre, UDim2.fromOffset(12, 0), UDim2.new(1, -90, 1, 0))
+		local b = boton(f, "", UDim2.new(1, -70, 0.5, -13), UDim2.fromOffset(60, 26))
+		b.Activated:Connect(function() cambiarValor(not leer()) end)
+		table.insert(refrescos, function()
+			local v = leer()
+			b.Text = v and "ON" or "OFF"
+			b.BackgroundColor3 = v and ACENTO or APAGADO
+			b.TextColor3 = v and FONDO or BLANCO
+		end)
+	end
+
+	local function deslizador(pagina, nombre, minimo, maximo, paso, leer, cambiarValor)
+		local f = fila(pagina, 50)
+		local titulo = texto(f, "", UDim2.fromOffset(12, 4), UDim2.new(1, -24, 0, 20))
+		local barra = boton(f, "", UDim2.new(0, 12, 0, 32), UDim2.new(1, -24, 0, 10))
+		barra.BackgroundColor3 = APAGADO
+		barra.AutoButtonColor = false
+		local relleno = crear("Frame", { BackgroundColor3 = ACENTO, BorderSizePixel = 0 }, barra)
+		redondear(relleno)
+
+		local function mover(x)
+			local frac = math.clamp((x - barra.AbsolutePosition.X) / math.max(barra.AbsoluteSize.X, 1), 0, 1)
+			local v = minimo + math.floor((maximo - minimo) * frac / paso + 0.5) * paso
+			v = math.clamp(v, minimo, maximo)
+			if v ~= leer() then cambiarValor(v) end
+		end
+		barra.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch then
+				arrastrando = mover
+				paginas[pagina].ScrollingEnabled = false
+				mover(input.Position.X)
+			end
+		end)
+		table.insert(refrescos, function()
+			local v = leer()
+			titulo.Text = nombre .. ": " .. (paso < 1 and string.format("%.2f", v) or tostring(math.floor(v + 0.5)))
+			relleno.Size = UDim2.fromScale(math.clamp((v - minimo) / (maximo - minimo), 0, 1), 1)
+		end)
+	end
+
+	-- Opción simple guardada en la tabla "opciones"
+	local function opcion(pagina, nombre, clave)
+		interruptor(pagina, nombre, function() return opciones[clave] end,
+			function(v) opciones[clave] = v end)
+	end
+
+	-- Selector de color de la estela
+	local function selectorColor(pagina, nombre)
+		local f = fila(pagina, 66)
+		texto(f, nombre, UDim2.fromOffset(12, 4), UDim2.new(1, -24, 0, 20))
+		local bordes = {}
+		for i, e in ipairs(ESTELAS) do
+			local b = crear("TextButton", {
+				Position = UDim2.fromOffset(12 + (i - 1) * 46, 28), Size = UDim2.fromOffset(40, 28),
+				Text = e.etiqueta or "", Font = Enum.Font.GothamBold, TextSize = 12,
+				TextColor3 = BLANCO, TextStrokeTransparency = 0.5,
+				BackgroundColor3 = e.color or BLANCO, BorderSizePixel = 0,
+			}, f)
+			redondear(b)
+			if e.secuencia then crear("UIGradient", { Color = e.secuencia }, b) end
+			bordes[i] = crear("UIStroke", { Color = BLANCO, Thickness = 2, Enabled = false }, b)
+			b.Activated:Connect(function()
+				opciones.estelaColor = i
+				aplicarEstela()
+			end)
+		end
+		table.insert(refrescos, function()
+			for i, borde in ipairs(bordes) do borde.Enabled = i == opciones.estelaColor end
+		end)
+	end
+
+	-- OPCIONES
+	deslizador("Opciones", "Campo de visión (FOV)", 60, 120, 1,
+		function() return opciones.fov end, function(v) opciones.fov = v end)
+	interruptor("Opciones", "Gráficos bajos [G]", function() return graficosBajos end, alternarGraficos)
+	interruptor("Opciones", "Bunny hop [B]", function() return activo end, function(v)
+		activo = v
+		reiniciarRacha()
+	end)
+	opcion("Opciones", "Exceso de velocidad", "exceso")
+	deslizador("Opciones", "Límite si el exceso está en OFF", 20, 100, 5,
+		function() return opciones.limiteNormal end, function(v) opciones.limiteNormal = v end)
+	opcion("Opciones", "Rebote estilo Evade", "rebote")
+	deslizador("Opciones", "Fuerza del rebote", 0.3, 1.3, 0.05,
+		function() return opciones.fuerzaRebote end, function(v) opciones.fuerzaRebote = v end)
+	deslizador("Opciones", "Ángulo mínimo de rampa (°) · 0 = todo rebota", 0, 75, 1,
+		function() return opciones.anguloRebote end, function(v) opciones.anguloRebote = v end)
+	opcion("Opciones", "Rebote como antes (v6)", "reboteClasico")
+	opcion("Opciones", "Rebote fuerte solo mirando abajo", "soloMirandoAbajo")
+	deslizador("Opciones", "Mirada hacia abajo necesaria (°)", 10, 80, 1,
+		function() return opciones.anguloMirada end, function(v) opciones.anguloMirada = v end)
+	deslizador("Opciones", "Rebote si no miras abajo (%)", 0, 60, 1,
+		function() return opciones.reboteSinMirar end, function(v) opciones.reboteSinMirar = v end)
+	deslizador("Opciones", "Pérdida por cada rebote seguido (%)", 0, 20, 1,
+		function() return opciones.perdidaRebote end, function(v) opciones.perdidaRebote = v end)
+	opcion("Opciones", "Bunny hop hacia atrás (S)", "bhopAtras")
+	deslizador("Opciones", "Gravedad (1.00 = normal)", 0.1, 3, 0.05,
+		function() return opciones.gravedad end, function(v) opciones.gravedad = v end)
+	do
+		local fg = fila("Opciones", 36)
+		texto(fg, "Cambiar gravedad rápido [T]", UDim2.fromOffset(12, 0), UDim2.new(1, -170, 1, 0))
+		local bg = boton(fg, "", UDim2.new(1, -150, 0.5, -13), UDim2.fromOffset(140, 26))
+		bg.Activated:Connect(ciclarGravedad)
+		table.insert(refrescos, function() bg.Text = nombreGravedad() end)
+	end
+	opcion("Opciones", "Armas (cuchillo y pistola)", "armas")
+	opcion("Opciones", "Cohetes [R]", "cohetes")
+	interruptor("Opciones", "Tercera persona [V]", function() return terceraPersona end, function(v)
+		terceraPersona = v
+		aplicarVista()
+	end)
+	deslizador("Opciones", "Distancia en tercera persona", 6, 30, 1,
+		function() return DISTANCIA_TERCERA end, function(v)
+			DISTANCIA_TERCERA = v
+			if terceraPersona then aplicarVista() end
+		end)
+
+	-- EFECTOS
+	interruptor("Efectos", "Marca del último salto [M]", function() return marcaActiva end, alternarMarca)
+	opcion("Efectos", "Sacudida de cámara", "sacudida")
+	opcion("Efectos", "Balanceo del arma", "balanceo")
+	opcion("Efectos", "Estelas y chispas de la pistola", "disparos")
+	opcion("Efectos", "Explosión visible del cohete", "explosiones")
+	opcion("Efectos", "Ver los pies al mirar abajo", "verPies")
+	interruptor("Efectos", "Estela del recorrido [Y]", function() return opciones.estela end, function(v)
+		opciones.estela = v
+		aplicarEstela()
+	end)
+	selectorColor("Efectos", "Color de la estela")
+	deslizador("Efectos", "Grosor de la estela", 0.5, 5, 0.1,
+		function() return opciones.estelaGrosor end, function(v)
+			opciones.estelaGrosor = v
+			aplicarEstela()
+		end)
+	deslizador("Efectos", "Duración de la estela (seg)", 0.3, 5, 0.1,
+		function() return opciones.estelaDuracion end, function(v)
+			opciones.estelaDuracion = v
+			aplicarEstela()
+		end)
+
+	-- CONTROLES
+	for _, c in ipairs({
+		{ "ESPACIO (mantener)", "Bunny hop" },
+		{ "A / D + mouse", "Curvas y ganar velocidad" },
+		{ "W en el aire", "Dirigirte hacia donde miras" },
+		{ "S en el aire", "Frenar (de espaldas: seguir)" },
+		{ "Clic izquierdo", "Disparar / tajo" },
+		{ "Clic derecho", "Puñalada" },
+		{ "1 / 2 / E", "Pistola / cuchillo / anterior" },
+		{ TECLA_COHETE.Name, "Cohete" },
+		{ TECLA_ACTIVAR.Name, "Bunny hop on/off" },
+		{ TECLA_VISTA.Name, "Primera / tercera persona" },
+		{ TECLA_GRAFICOS.Name, "Gráficos bajos" },
+		{ TECLA_MARCA.Name, "Marca del último salto" },
+		{ TECLA_GRAVEDAD.Name, "Cambiar gravedad" },
+		{ TECLA_ESTELA.Name, "Estela on/off" },
+		{ TECLA_MENU.Name, "Abrir / cerrar el menú" },
+	}) do
+		local f = fila("Controles", 30)
+		texto(f, c[1], UDim2.fromOffset(12, 0), UDim2.new(0.42, -12, 1, 0),
+			{ Font = Enum.Font.GothamBold, TextColor3 = ACENTO, TextSize = 13 })
+		texto(f, c[2], UDim2.fromScale(0.42, 0), UDim2.fromScale(0.58, 1), { TextSize = 13 })
+	end
+
+	local function alternar()
+		opciones.menuAbierto = not opciones.menuAbierto
+		ventana.Visible = opciones.menuAbierto
+		arrastrando = nil
+		for _, p in pairs(paginas) do p.ScrollingEnabled = true end
+		UserInputService.MouseIconEnabled = opciones.menuAbierto or not terceraPersona
+	end
+	abrir.Activated:Connect(alternar)
+	cerrar.Activated:Connect(alternar)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if arrastrando and (input.UserInputType == Enum.UserInputType.MouseMovement
+			or input.UserInputType == Enum.UserInputType.Touch) then
+			arrastrando(input.Position.X)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
+			arrastrando = nil
+			for _, p in pairs(paginas) do p.ScrollingEnabled = true end
+		end
+	end)
+
+	RunService:BindToRenderStep("MenuCS", Enum.RenderPriority.Camera.Value + 3, function()
+		local cam = workspace.CurrentCamera
+		if not cam then return end
+		cam.FieldOfView = opciones.fov
+		if opciones.menuAbierto then
+			escala.Scale = math.min(1, cam.ViewportSize.X / 480, cam.ViewportSize.Y / 480)
+			for _, refrescar in ipairs(refrescos) do refrescar() end
+		end
+	end)
+
+	mostrarPagina("Opciones")
+	return alternar
+end
+
+local alternarMenu = construirMenu()
+
+-- ================= TECLAS =================
+UserInputService.InputBegan:Connect(function(input, procesado)
+	if procesado then return end
+
+	if input.KeyCode == TECLA_MENU then
+		alternarMenu()
+		return
+	end
+	local esClic = input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.MouseButton2
+	local esArma = input.KeyCode == TECLA_PISTOLA or input.KeyCode == TECLA_CUCHILLO
+		or input.KeyCode == TECLA_ANTERIOR
+	if (opciones.menuAbierto and (esClic or input.KeyCode == TECLA_COHETE))
+		or (not opciones.armas and (esClic or esArma))
+		or (not opciones.cohetes and input.KeyCode == TECLA_COHETE) then
+		return
+	end
+
+	if input.KeyCode == TECLA_ACTIVAR then
+		activo = not activo
+		reiniciarRacha()
+	elseif input.KeyCode == TECLA_VISTA then
+		terceraPersona = not terceraPersona
+		aplicarVista()
+	elseif input.KeyCode == TECLA_GRAFICOS then
+		alternarGraficos()
+	elseif input.KeyCode == TECLA_MARCA then
+		alternarMarca()
+	elseif input.KeyCode == TECLA_GRAVEDAD then
+		ciclarGravedad()
+	elseif input.KeyCode == TECLA_ESTELA then
+		opciones.estela = not opciones.estela
+		aplicarEstela()
+	elseif input.KeyCode == TECLA_COHETE then
+		dispararCohete()
+	elseif input.KeyCode == TECLA_PISTOLA then
+		cambiarArma("pistola")
+	elseif input.KeyCode == TECLA_CUCHILLO then
+		cambiarArma("cuchillo")
+	elseif input.KeyCode == TECLA_ANTERIOR then
+		cambiarArma(armaAnterior)
+	elseif input.UserInputType == Enum.UserInputType.MouseButton1 and armaActual == "pistola" then
+		dispararPistola()
+	elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+		tipoAccion = "tajo"
+		inicioAccion = os.clock()
+		ladoTajo = -ladoTajo
+	elseif input.UserInputType == Enum.UserInputType.MouseButton2 and armaActual == "cuchillo" then
+		tipoAccion = "punalada"
+		inicioAccion = os.clock()
+	end
+end)
