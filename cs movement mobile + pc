@@ -1,0 +1,217 @@
+
+local RS, UI = game:GetService("RunService"), game:GetService("UserInputService")
+local me, cam = game.Players.LocalPlayer, workspace.CurrentCamera
+local C = { gan = .09, plana = 3, max = 180, cap = 5, acel = 24, bonus = 10, bonusMax = 50, agarre = 14, gracia = .05,
+	reset = .25, recarga = .12, reb = .8, rebMin = 65, rebMax = 250, perd = .06, fuerza = 115, radio = 24,
+	maxCohete = 320, maxY = 230 }
+local GRAV = { 1, .6, .25, 1.6, 2.5 }
+local on, estela, gi = true, true, 1
+local vH, racha, tSuelo, tSalto, lim, yaw0 = Vector3.zero, false, 0, 0, C.max, nil
+local caida0, tReb, nReb, tCoh, tReq = 0, -10, 0, -10, 0
+local lv, fg, trail
+
+local function flat(v) return Vector3.new(v.X, 0, v.Z) end
+local function rot(v, a) return CFrame.Angles(0, a, 0):VectorToWorldSpace(v) end
+local function reset() vH, racha, tSuelo, lim, nReb = Vector3.zero, false, 0, C.max, 0 end
+local function jp(h) return h.UseJumpPower and h.JumpPower or math.sqrt(2 * workspace.Gravity * h.JumpHeight) end
+local function params(ch)
+	local p = RaycastParams.new() p.FilterType = Enum.RaycastFilterType.Exclude p.FilterDescendantsInstances = { ch }
+	return p
+end
+local function guiar(dir, dt) -- gira la velocidad hacia dir
+	local a = (math.atan2(-dir.X, -dir.Z) - math.atan2(-vH.X, -vH.Z) + math.pi) % (2 * math.pi) - math.pi
+	if math.abs(a) < math.rad(110) then vH = rot(vH, math.clamp(a, -5 * dt, 5 * dt)) end
+end
+local function lado(h) -- (+1 = derecha, -1 = izquierda, 0), avance (+W / -S): sirve con teclado y con el joystick
+	local m, c = h.MoveDirection, cam.CFrame
+	if m.Magnitude < .1 then return 0, 0 end
+	local lk = flat(c.LookVector) lk = lk.Magnitude > .05 and lk.Unit or Vector3.zero
+	local r, f = m:Dot(c.RightVector), m:Dot(lk)
+	return (math.abs(r) > .5 and math.abs(f) < .6) and (r > 0 and 1 or -1) or 0, f
+end
+
+local function setup(ch)
+	local h, r = ch:WaitForChild("Humanoid"), ch:WaitForChild("HumanoidRootPart")
+	reset() caida0 = 0
+	local a = Instance.new("Attachment", r)
+	lv = Instance.new("LinearVelocity") lv.Attachment0 = a lv.RelativeTo = Enum.ActuatorRelativeTo.World
+	lv.VelocityConstraintMode = Enum.VelocityConstraintMode.Plane
+	lv.PrimaryTangentAxis, lv.SecondaryTangentAxis = Vector3.new(1, 0, 0), Vector3.new(0, 0, 1)
+	lv.MaxForce, lv.Enabled, lv.Parent = math.huge, false, r
+	fg = Instance.new("VectorForce") fg.Attachment0 = a fg.RelativeTo = Enum.ActuatorRelativeTo.World
+	fg.ApplyAtCenterOfMass, fg.Parent = true, r
+	local t0, t1 = Instance.new("Attachment", r), Instance.new("Attachment", r)
+	t0.Position, t1.Position = Vector3.new(0, 1.5, 0), Vector3.new(0, -1.5, 0)
+	trail = Instance.new("Trail") trail.Attachment0, trail.Attachment1 = t0, t1
+	trail.Lifetime, trail.LightEmission, trail.Enabled = 1.5, 1, estela
+	trail.Color = ColorSequence.new(Color3.fromRGB(80, 220, 255)) trail.Transparency = NumberSequence.new(.2, 1)
+	trail.Parent = r
+	pcall(function()
+		h:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+		if h.UseJumpPower then if h.JumpPower < 30 then h.JumpPower = 50 end
+		elseif h.JumpHeight < 4 then h.JumpHeight = 7.2 end
+	end)
+end
+me.CharacterAdded:Connect(setup)
+if me.Character then task.spawn(setup, me.Character) end
+UI.JumpRequest:Connect(function() tReq = os.clock() end)
+
+-- Rebote en rampas (fuerte si miras hacia abajo)
+local function rebotar(ch, h, r, v, dt)
+	local caida = math.max(-v.Y, caida0) caida0 = math.max(-v.Y, 0)
+	if os.clock() - tReb < .2 or caida < math.max(C.rebMin, jp(h) * 1.25) then return false end
+	local alt = h.RigType == Enum.HumanoidRigType.R6 and 3 or h.HipHeight + r.Size.Y / 2
+	local hit = workspace:Spherecast(r.Position, 1, Vector3.new(v.X * dt, -(math.max(alt - 1, .5) + caida * dt * 2 + .5), v.Z * dt), params(ch))
+	if not hit or hit.Normal.Y < .2 then return false end
+	local fuerte = math.deg(math.acos(math.clamp(hit.Normal.Y, -1, 1))) >= 44.5
+	if os.clock() - tReb > 3 then nReb = 0 end
+	local f = math.max(.5, 1 - C.perd * nReb)
+	if -cam.CFrame.LookVector.Y < math.sin(math.rad(35)) then f *= .25 end
+	local H = flat(v) if racha and vH.Magnitude > H.Magnitude then H = vH end
+	local antes, up = H.Magnitude, caida * C.reb * f * (fuerte and 1 or .08)
+	if up < 6 then return false end
+	local n = flat(hit.Normal)
+	if fuerte and n.Magnitude > .05 then
+		up += math.max(0, -H:Dot(n.Unit)) * n.Magnitude * .8 * f
+		H += n * caida * .45 * f
+		if H.Magnitude < antes then H = H.Magnitude > .01 and H.Unit * antes or n.Unit * antes end
+	end
+	lim = C.maxCohete if H.Magnitude > lim then H = H.Unit * lim end
+	vH, racha, tSalto, tReb, tSuelo, caida0 = H, true, os.clock(), os.clock(), 0, 0
+	if fuerte then nReb += 1 end
+	lv.PlaneVelocity, lv.Enabled = Vector2.new(H.X, H.Z), true
+	h:ChangeState(Enum.HumanoidStateType.Freefall)
+	r.AssemblyLinearVelocity = Vector3.new(H.X, math.min(up, C.rebMax), H.Z)
+	return true
+end
+
+-- Bunny hop + air strafe + gravedad
+RS.Stepped:Connect(function(_, dt)
+	local ch = me.Character
+	local h, r = ch and ch:FindFirstChildOfClass("Humanoid"), ch and ch:FindFirstChild("HumanoidRootPart")
+	if not h or not r or h.Health <= 0 or not lv or lv.Parent ~= r then return end
+	local st = h:GetState()
+	local libre = h.Sit or h.PlatformStand or st == Enum.HumanoidStateType.Swimming
+		or st == Enum.HumanoidStateType.Climbing or st == Enum.HumanoidStateType.Seated
+	fg.Force = libre and Vector3.zero or Vector3.new(0, r.AssemblyMass * workspace.Gravity * (1 - GRAV[gi]), 0)
+	local lk = cam.CFrame.LookVector
+	local yaw = math.atan2(-lk.X, -lk.Z)
+	local giro = yaw0 and (yaw - yaw0 + math.pi) % (2 * math.pi) - math.pi or 0 yaw0 = yaw
+	if libre then reset() lv.Enabled = false caida0 = 0 return end
+	local v = r.AssemblyLinearVelocity
+	if rebotar(ch, h, r, v, dt) then return end
+	local aH, now = flat(v), os.clock()
+
+	if h.FloorMaterial == Enum.Material.Air or now - tSalto < C.recarga then -- EN EL AIRE
+		tSuelo = 0
+		if not racha then vH = aH lv.Enabled = false return end
+		if aH.Magnitude < vH.Magnitude * .9 then vH = aH end
+		local antes = vH.Magnitude
+		local s, f = lado(h)
+		local w, sb = f > .3, f < -.3
+		local pl = flat(lk) pl = pl.Magnitude > .05 and pl.Unit
+		local atras = sb and pl and antes > 1 and vH.Unit:Dot(pl) < -.3
+		local freno = sb and not atras
+		if antes > 1 then
+			if s ~= 0 then
+				if -giro * s > 0 then vH = rot(vH, math.clamp(giro, -.35, .35)) end -- agarre en curvas
+			elseif w and pl then guiar(pl, dt)
+			elseif atras then guiar(-pl, dt) end
+		end
+		if not freno then -- air strafe estilo Source
+			local d = flat(h.MoveDirection)
+			if d.Magnitude > .1 then
+				d = d.Unit
+				local falta = math.min(h.WalkSpeed, C.cap) - vH:Dot(d)
+				if falta > 0 then vH += d * math.min(C.acel * h.WalkSpeed * dt, falta) end
+			end
+		end
+		if vH.Magnitude < antes and vH.Magnitude > .01 then vH = vH.Unit * antes end
+		if freno then vH *= math.max(0, 1 - 1.5 * dt) end
+		if s ~= 0 and vH.Magnitude > 1 and -giro * s > 0 then -- bonus por girar
+			vH += vH.Unit * math.min(math.min(-giro * s, .35) * C.bonus, C.bonusMax * dt)
+		end
+		if vH.Magnitude > lim then vH = vH.Unit * lim end
+		lv.PlaneVelocity, lv.Enabled = Vector2.new(vH.X, vH.Z), true
+		r.AssemblyLinearVelocity = Vector3.new(vH.X, v.Y, vH.Z)
+	else -- EN EL SUELO
+		lv.Enabled = false
+		local salta = UI:IsKeyDown(Enum.KeyCode.Space) or h.Jump or now - tReq < .12
+			or UI:IsGamepadButtonDown(Enum.UserInputType.Gamepad1, Enum.KeyCode.ButtonA)
+		if on and salta then
+			local b = (racha and vH.Magnitude >= aH.Magnitude) and vH or aH
+			if b.Magnitude < 1 then b = flat(h.MoveDirection * h.WalkSpeed) end
+			lim = C.max
+			if b.Magnitude > .1 then
+				lim = math.max(C.max, math.min(b.Magnitude, C.maxCohete))
+				vH = b.Unit * math.min(b.Magnitude * (1 + C.gan) + C.plana, lim)
+			else vH = Vector3.zero end
+			racha, tSalto, tSuelo = true, now, 0
+			lv.PlaneVelocity, lv.Enabled = Vector2.new(vH.X, vH.Z), true
+			h:ChangeState(Enum.HumanoidStateType.Jumping)
+			r.AssemblyLinearVelocity = Vector3.new(vH.X, math.max(v.Y, jp(h)), vH.Z)
+		else
+			tSuelo += dt
+			if tSuelo > C.gracia then -- agarre al suelo
+				local n = aH:Lerp(flat(h.MoveDirection) * h.WalkSpeed, 1 - math.exp(-C.agarre * dt))
+				r.AssemblyLinearVelocity = Vector3.new(n.X, v.Y, n.Z) vH = n
+			end
+			if tSuelo > C.reset then reset() end
+		end
+	end
+end)
+
+-- Cohete (impacto instantáneo donde apunta la cámara)
+local function cohete()
+	local ch = me.Character
+	local h, r = ch and ch:FindFirstChildOfClass("Humanoid"), ch and ch:FindFirstChild("HumanoidRootPart")
+	if not h or not r or h.Health <= 0 or os.clock() - tCoh < .8 then return end
+	tCoh = os.clock()
+	local c = cam.CFrame
+	local hit = workspace:Raycast(c.Position, c.LookVector * 400, params(ch))
+	if not hit then return end
+	local pos = hit.Position + hit.Normal * .4
+	local e = Instance.new("Explosion") e.BlastPressure, e.BlastRadius, e.DestroyJointRadiusPercent = 0, 8, 0
+	e.Position = pos e.Parent = workspace
+	local d = r.Position - pos
+	if d.Magnitude > C.radio then return end
+	local fr = 1 - d.Magnitude / C.radio
+	local dir = ((d.Magnitude > .05 and d.Unit or Vector3.new(0, 1, 0)) + Vector3.new(0, .9, 0)).Unit
+	local F, v = C.fuerza * (.3 + .7 * fr), r.AssemblyLinearVelocity
+	local nh = flat(v) + flat(dir) * F * 1.6
+	if nh.Magnitude > C.maxCohete then nh = nh.Unit * C.maxCohete end
+	vH, lim, racha, tSalto, tSuelo = nh, C.maxCohete, true, os.clock(), 0
+	h:ChangeState(Enum.HumanoidStateType.Freefall)
+	r.AssemblyLinearVelocity = Vector3.new(nh.X, math.min(math.max(v.Y, 0) + dir.Y * F * 1.5, C.maxY), nh.Z)
+end
+
+-- Interfaz táctil (también funciona con teclas R / B / T / Y)
+local g = Instance.new("ScreenGui") g.Name, g.ResetOnSpawn, g.Parent = "CSMini", false, me:WaitForChild("PlayerGui")
+local vel = Instance.new("TextLabel", g)
+vel.AnchorPoint, vel.Position, vel.Size = Vector2.new(.5, 1), UDim2.new(.5, 0, 1, -8), UDim2.fromOffset(200, 34)
+vel.BackgroundTransparency, vel.TextColor3, vel.TextStrokeTransparency = 1, Color3.new(1, 1, 1), .4
+vel.Font, vel.TextSize = Enum.Font.GothamBold, 28
+local bB, bG
+local function tBhop() on = not on reset() bB.Text = on and "BHOP ON" or "BHOP OFF" end
+local function tGrav() gi = gi % #GRAV + 1 bG.Text = "GRAV " .. GRAV[gi] .. "x" end
+local function tEst() estela = not estela if trail then trail.Enabled = estela end end
+local function btn(txt, i, fn)
+	local b = Instance.new("TextButton", g)
+	b.Size, b.Position = UDim2.fromOffset(70, 42), UDim2.new(1, -82, .2, (i - 1) * 50)
+	b.BackgroundColor3, b.BackgroundTransparency, b.TextColor3 = Color3.fromRGB(25, 25, 35), .3, Color3.new(1, 1, 1)
+	b.Font, b.TextSize, b.Text = Enum.Font.GothamBold, 12, txt
+	Instance.new("UICorner", b) b.Activated:Connect(fn)
+	return b
+end
+btn("COHETE", 1, cohete) bB = btn("BHOP ON", 2, tBhop) bG = btn("GRAV 1x", 3, tGrav) btn("ESTELA", 4, tEst)
+
+UI.InputBegan:Connect(function(i, p)
+	if p then return end
+	local k = i.KeyCode
+	if k == Enum.KeyCode.R then cohete() elseif k == Enum.KeyCode.B then tBhop()
+	elseif k == Enum.KeyCode.T then tGrav() elseif k == Enum.KeyCode.Y then tEst() end
+end)
+RS.Heartbeat:Connect(function()
+	local r = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+	if r then vel.Text = tostring(math.floor(flat(r.AssemblyLinearVelocity).Magnitude)) end
+end)
